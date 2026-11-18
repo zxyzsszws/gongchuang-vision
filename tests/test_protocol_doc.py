@@ -1,6 +1,6 @@
 """协议文档（`docs/protocol-v2.2.0.md`）与实现的一致性对账。
 
-文档是交给电控组实现的契约，一旦与代码不符就是事故。这里做五类校验：
+文档是交给电控组实现的契约，一旦与代码不符就是事故。这里做六类校验：
 
 1. **帧格式表**：表 1-3 / 1-4 的字段名、偏移、大小必须与 `protocol.py` 常量一致。
 2. **命令码与任务码表**：表 1-5 / 1-6 的每一行必须与实现一致，且每条任务都要有
@@ -9,9 +9,11 @@
    且 `encode()` 重新编码后逐字节等于文档中的示例。
 4. **任务计划语义**：二维码四组数字的分组规则、以及第二批暂存区靶号按颜色
    配对的算法必须与文档示例逐项吻合（这段最容易在实现时写错且不报错）。
-5. **V2.2.0 的新规则**：只有两条命令、没有心跳、没有 done、没有周期上报、
+5. **只应答的规则**：只有两条命令、没有心跳、没有 done、没有周期上报、
    重发只由电控做、按 `echo_seq` 去重、三条任务各自的状态码用法。这几条写漏了，
    电控会照着实现出一个「等 done」或「每帧都主动上报」的版本。
+6. **边界**：文档只写电控要对齐的东西。停稳判据、尺度换算、解算公式属于视觉内部
+   实现，出现在契约里会让电控以为还有别的约定要遵守。
 """
 import re
 from pathlib import Path
@@ -398,15 +400,22 @@ def test_safestop_threshold_is_documented(doc_text):
 
 
 def test_timing_table_matches_config(doc_text):
+    """文档只列电控需要知道的超时值，取值必须与配置一致。
+
+    视觉侧的取帧间隔、不合法请求上限属于内部实现，不进契约，所以这里只核对
+    文档里实际出现的键，而不是把配置里的 ``timing`` 全量对齐。
+    """
     import yaml
     from tests.conftest import repo_path
     cfg = yaml.safe_load(Path(repo_path("config", "default.yaml"))
                          .read_text(encoding="utf-8"))
     rows = _table(doc_text, "表 1-12 时序参数")
     text = " ".join(" ".join(r) for r in rows)
-    for key, value in cfg["timing"].items():
-        assert key in text, f"时序表缺 {key}"
-        assert str(value) in text, f"时序表里 {key} 的值不是 {value}"
+    documented = {k for k in cfg["timing"] if k in text}
+    assert documented, "时序表一个配置键都没对上"
+    for key in documented:
+        assert f"{cfg['timing'][key]}s" in text, \
+            f"时序表里 {key} 的值不是 {cfg['timing'][key]}s"
 
 
 def test_appendix_defines_only_the_motor_frame(doc_text):
@@ -418,14 +427,26 @@ def test_appendix_defines_only_the_motor_frame(doc_text):
     assert "车身坐标系" not in sec
 
 
-def test_arm_geometry_is_documented(doc_text):
-    assert "目标 = 相机位置 + R(α)·(画面量到的偏移)" in doc_text
-    assert "d = x − l·cos α" in doc_text
-    assert "asin(y / l)" in doc_text
+def test_doc_does_not_leak_visual_algorithms(doc_text):
+    """串口协议只描述电控要对齐的东西，视觉内部怎么做不写进来。
+
+    这类内容（停稳判据、尺度换算、解算公式）对电控没有可操作性：他们照着
+    实现不了，也不会实现，只会以为文档里还有约定要遵守。
+    """
+    banned = ["mm/px", "外圈直径", "像素直径", "scale_mm_per_px", "相机外参",
+              "stop_strategy", "containment", "hold_s", "tol_mm",
+              "frame_interval_ms", "max_bad_requests", "asin(y / l)",
+              "d = x − l·cos α", "命中率", "阈值", "判据"]
+    hits = [w for w in banned if w in doc_text]
+    assert not hits, f"文档里还有视觉内部实现：{hits}"
 
 
-def test_scale_comes_from_the_ring_outer_diameter(doc_text):
-    assert "mm/px = 外圈直径 ÷ 像素直径" in doc_text
+def test_appendix_three_lists_only_what_the_master_must_know(doc_text):
+    """附录三只留双方要对齐的量，视觉自己测的东西不进这份契约。"""
+    sec = doc_text.split("附录三：赛前需要确认的量", 1)[1]
+    assert "机械臂" in sec
+    for gone in ("主圆", "相机", "物料", "取料点", "转盘", "码垛"):
+        assert gone not in sec, f"附录三不该再列视觉侧的测量项：{gone}"
 
 
 def test_frozen_items_list_is_not_empty(doc_text):
