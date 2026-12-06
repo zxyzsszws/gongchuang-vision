@@ -7,3 +7,5 @@ venv/
 .pytest_cache/
 .vscode/
 .playwright-cli/
+# 第三方技能包（diagram-design 等），不属于本项目代码
+.copilot/

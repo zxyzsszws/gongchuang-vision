@@ -1,0 +1,66 @@
+#AOCI-CODE-VOLUME: 1
+
+===D:/edge/projects/club/gongchuang-vision/===
+.gitattributes[XV5T]: F:强制全仓库按 LF 检出 | R:- | A:- | S:AOCI 的 Baseline 按原始字节比对，所以必须压掉 autocrlf 的 CRLF 改写，否则 Windows 上检出即全树 stale
+.gitignore[XV5T]: F:排除虚拟环境、缓存、日志、测试图片与第三方技能包 | R:- | A:- | S:tests/fixtures/imgs 被整体忽略，测试用的实拍素材不进仓库；.copilot/ 是第三方技能包，不进版本库
+AGENTS.md[SC6S]: F:写给 Agent 的仓库级认知工作流与收尾规则 | R:code:aoci.txt | A:- | S:该文件由 aoci init 写入受管块，块内规则高于历史会话记忆；显式要求零写入时不得为了建认知去动 .aoci
+README.md[SG8M]: F:项目总览：分工、运行模式、通信要点、调试叠加图、配置指南、标定工具用法与已知限制 | R:code:docs/protocol-v2.2.0.md, code:docs/architecture.md | A:- | S:文中真实尺寸是占位值，现场实测前不得据此判断精度；任务 2 的固定尺度要求取料高度与标定高度一致；任务 3 的 h=0 视同没量到
+pytest.ini[FQ5T]: F:pytest 配置：测试目录与仓库根加入 import 路径 | R:- | A:- | S:pythonpath 让任意 cwd 下都能 import src；老版本 pytest 不认该选项，tests/conftest.py 另有 sys.path 兜底
+requirements.txt[FV5T]: F:运行与测试依赖清单 | R:- | A:- | S:必须是 opencv-contrib-python 而不是 opencv-python——扫码用的 WeChatQRCode 只在 contrib 版里
+
+===D:/edge/projects/club/gongchuang-vision/src/core/===
+crc.py[KN8T]: F:帧校验用的 CRC8/CRC16 查表实现 | R:code:src/core/protocol.py | A:crc8, crc16 | S:两张 256 项表由多项式现算而不手抄常量；改多项式会让文档附录一的样例帧与 tests/test_crc.py 的数据手册对账同时失效
+protocol.py[CN9S]: F:串口帧编解码、命令码与三条任务的长度表 | R:code:src/core/crc.py, code:src/core/fsm.py, code:docs/protocol-v2.2.0.md | A:encode, decode_frame, StreamDecoder | S:坏帧只丢 1 字节再从下一个 0xA5 重新同步，绝不能清空缓冲，否则粘包里一帧坏会连带丢掉后面的好帧；任务码 3 请求 7 字节，改长度必须同步改文档与演示页
+fsm.py[AW9L]: F:视觉单元主状态机，把请求分派到三条任务并按 echo_seq 去重 | R:code:src/core/protocol.py, code:src/core/taskplan.py, code:src/algorithms/arm.py, code:src/algorithms/turntable.py | A:MatchFSM.step, MatchFSM._on_request, MatchFSM._send_result, MatchFSM._align_scale | S:同一请求处理中再次到达绝不能重置计时，否则重发间隔短于处理时间会让扫码与转盘永远等不到超时；对准尺度三级回退，h 填 0 不得拿旧值顶替
+taskplan.py[DB8S]: F:把二维码四组数字装配成任务码 1 的 16 字节计划，并按颜色算第二批暂存区靶号 | R:code:src/algorithms/qr_parse.py, code:src/core/fsm.py | A:build_task_plan, pair_staging_rings, TaskPlan.to_bytes | S:三项自检全过才置 bit 7 可用；任一项不过就整份不可用，因为错计划会让车开到错靶位且不报错；同批内颜色重复时直接抛错而不猜配对结果
+__init__.py[CG2T]: F:把调度层标记为包 | R:- | A:- | S:空包标记，不导出任何符号；fsm 与 protocol 都靠这一层的包路径做相对导入
+
+===D:/edge/projects/club/gongchuang-vision/src/algorithms/===
+arm.py[KL9S]: F:由主圆圆心反解车沿自身 x 的位移 d 与臂 yaw α，并按外圈实测或相机高度给出尺度 | R:code:src/core/fsm.py, code:src/core/protocol.py | A:solve_align, mm_per_px_from_ring, mm_per_px_from_height, scale_offset, no_target_solution | S:目标点必须含相机自身位置 (l·cosα, l·sinα)，漏掉会让结果稳定偏一整条臂长；尺度优先外圈实测，退回高度换算时质量档降一级
+turntable.py[KH8S]: F:判定转盘物料已停稳并给出颜色，含 motion 与 containment 两种策略 | R:code:src/algorithms/types.py, code:src/core/fsm.py, code:src/devices/vision.py | A:make_strategy, SettleByMotion, SettleByContainment, blobs_in_mm | S:motion 必须看相对计时起点的累计位移而不是相邻帧位移——20ms 一帧只走 3mm，任何容忍抖动的门限都会把转着的转盘判成停稳；认不出就返回 None 继续等，绝不猜颜色
+ring_detect.py[KL8M]: F:轮廓法检出圆并聚成同心圆靶，挑出离画面中心最近的主圆 | R:code:src/devices/vision.py, code:src/core/fsm.py | A:detect_circles, cluster_concentric, detect_targets, pick_main | S:不能用霍夫圆，minDist 会抑制圆心完全相同的同心圆；圆与方形要靠充满度区分（正方形仅 0.64，圆度 0.785 与压扁椭圆重叠无法设门限）；环带内外两条轮廓须去重否则圈数翻倍
+qr_parse.py[DB5T]: F:把二维码文本切成四组三位数字并校验取值范围 | R:code:src/algorithms/types.py, code:src/core/taskplan.py | A:qr_parse | S:格式必须是四组三位数用 + 连接；颜色位 1~6、位置位 1~3，越界即抛 QrFormatError，不截断也不补零
+qr_decode.py[LH6T]: F:封装 WeChatQRCode 解码并按配置加载四个模型文件 | R:code:src/devices/vision.py | A:decode_qr, configure, build_detector | S:检测器是惰性单例，首次解码才构建；模型目录缺任一文件就静默退回无参构造，辨识率明显下降却不报错
+color_detect.py[KZ5T]: F:按 HSV 上下限逐色分割画面，输出质心与面积的色块 | R:code:src/algorithms/types.py, code:src/devices/vision.py | A:detect_colors | S:返回值是像素域，不含尺度；每色先做 5×5 开运算去噪，面积下限由调用方按配置传入
+types.py[CG6T]: F:视觉侧共用数据类：像素色块、毫米色块、转盘帧、二维码原始值 | R:code:src/algorithms/turntable.py, code:src/algorithms/qr_parse.py | A:Blob, BlobMm, TurntableFrame, TaskPlanRaw | S:BlobMm.radius 是按面积换算的等效半径，物料被画面边缘切掉时会偏小；此时宁可让判定不通过也不要补一个猜出来的半径
+geometry.py[KZ7S]: F:像素到毫米的相似变换与单应，外参 yaml 的加载与拟合，含可选的 focal_px | R:code:tools/calibrate_camera.py, code:src/devices/vision.py | A:Similarity, Homography, fit_similarity, fit_homography, load_camera_calib | S:任务 2 只用 scale_mm_per_px，任务 3 用 focal_px 配请求里的高度；tx/ty/rot 不参与计算，但原点仍须取臂转轴的地面投影
+
+===D:/edge/projects/club/gongchuang-vision/config/===
+camera_calib.example.yaml[FC5T]: F:相机外参示例值，说明标定命令、坐标系口径与 focal_px 的量法 | R:code:src/algorithms/geometry.py | A:- | S:这是示例而非实测值；带它启动不报错，但任务 2 会按错的尺度给出能过阈值的结果；focal_px 必须与 scale 出自同一高度
+default.yaml[FC9S]: F:全部可调参数：相机、串口、时序、主圆检出、转盘策略、颜色表、外参路径、调试叠加图 | R:code:src/core/fsm.py, code:src/devices/vision.py, code:src/devices/debugview.py | A:- | S:timing 里毫秒与秒两种单位并存按后缀区分，否则 3s 的扫码超时会被当成 3ms 立即失败；turntable.stop_strategy 只能是 motion 或 containment
+
+===D:/edge/projects/club/gongchuang-vision/docs/===
+arm-comm-demo.html[SU4L]: F:V2.1.0 旧命令集的机械臂解算与串口时序演示页 | R:code:docs/protocol-v2.1.0.md | A:- | S:标题与页面顶部都标了已作废；它演示的 0x0006/0x0008 往返在现行协议里已不存在，不可作为联调依据
+arm-motion-demo.html[SU4L]: F:交互式演示臂长与 yaw 如何决定 d 与末端位置 | R:code:src/algorithms/arm.py | A:- | S:只画几何关系，不含协议字段；它演示的解算在现行协议里只作为任务码 3 的内部实现
+deploy-jetson.md[SO6T]: F:Jetson 目标机的实测环境、安装步骤与未完成项 | R:code:README.md | A:- | S:JetPack 自带的 python3-opencv 已含 WeChatQRCode，装 opencv-python 会破坏 CUDA 绑定；文中的测试数与时序结论是旧命令集时期的记录，协议升级后尚未在目标机复测
+protocol-v2.0.0.md[SN3L]: F:历史版本协议，视觉主动上报位姿与转盘模型的命令集 | R:code:docs/protocol-v2.2.0.md | A:- | S:页面顶部已声明被取代；其中的命令码与「视觉解位姿」的分工和现行实现相反，只作追溯用
+protocol-v2.1.0.md[SN3L]: F:历史版本协议，含心跳、臂状态与应答帧的命令集 | R:code:docs/protocol-v2.2.0.md | A:- | S:页面顶部已声明被取代；其 0x0006/0x0008 往返已并入现行任务码 3，不能与现行文档混用
+protocol-v2.2.0.md[SN9L]: F:现行串口契约：帧格式、命令码、三条任务的数据段、状态码与重发去重规则 | R:code:src/core/protocol.py, code:src/core/fsm.py, code:src/core/crc.py | A:- | S:文档按电控第一次拿到合约来写，不含视觉内部算法；表与样例由 tests/test_protocol_doc.py 与实现逐项对账；任务码 3 请求带高度 h，任务码 2 不带
+v2.2.0-comm-demo.html[SN7L]: F:单文件通信演示页，八个场景逐步播放请求与结果帧 | R:code:docs/protocol-v2.2.0.md, code:src/core/protocol.py | A:- | S:页面自带 CRC8/CRC16 与组帧逻辑，帧字节现算；tests/test_comm_demo_doc.py 逐字节比对；任务 3 的请求构造器与帧长表必须同时带 h
+architecture.md[SN6M]: F:用 mermaid 画系统架构：分层、FSM 调用链、往返时序、尺度回退、各任务链路、配置归属、数据类型、状态机、工具产物、叠加图数据流 | R:code:src/core/fsm.py, code:src/algorithms/arm.py, code:src/devices/vision.py, code:src/devices/debugview.py | A:- | S:节点名必须是源码里真实存在的类或函数，改实现后要同步改图；它是给协作者的读图入口，不替代协议文档的字节级约定
+camera.md[SO5T]: F:Linux 下相机与串口的稳定设备名做法：v4l2 by-id 软链接与 udev 规则 | R:code:docs/deploy-jetson.md | A:- | S:只在 Linux 目标机适用，Windows 下相机用索引号；文中 udev 规则里的 VID/PID 必须按现场设备替换
+
+===D:/edge/projects/club/gongchuang-vision/docs/superpowers/plans/===
+2026-10-14-gongchuang-vision.md[SG3L]: F:v1 实施计划的历史存档：三色环校准与校准闭环的分任务拆解 | R:code:docs/superpowers/specs/2026-10-14-gongchuang-vision-design.md | A:- | S:是已完成的旧计划，其中的 AA 55 帧格式、心跳与校准闭环都被后续版本推翻，只作历史记录
+
+===D:/edge/projects/club/gongchuang-vision/docs/superpowers/specs/===
+2026-10-14-gongchuang-vision-design.md[SG4S]: F:v1 设计规格的历史存档：分层、数据结构与当初的协议草案 | R:code:docs/superpowers/plans/2026-10-14-gongchuang-vision.md | A:- | S:文件头已标明被取代；v1 里视觉是规划者、状态机十一个状态，与现行的按需应答分工相反
+
+===D:/edge/projects/club/gongchuang-vision/src/===
+config.py[CC5T]: F:读 YAML 配置，并提供按点号取嵌套键的小工具 | R:code:config/default.yaml | A:load_config, cfg_get | S:load_config 不做任何默认值填充与校验，缺键要由调用方自己给缺省；cfg_get 缺键直接抛 KeyError
+main.py[EW8S]: F:装配三种模式（sim/live/replay）并驱动主循环，含调试叠加图的开关 | R:code:src/core/fsm.py, code:src/devices/link.py, code:src/devices/vision.py, code:src/devices/debugview.py | A:run, main, _build_sim, _build_live, _debug_enabled | S:sim 用固定 dt 的虚拟时钟逐步驱动，因此端到端完全可复现；退出码只区分正常到达时限与进入安全停止，因为视觉是不判断比赛何时结束的应答方
+logsetup.py[RO6T]: F:给 root logger 装控制台与 JSONL 双输出，返回本次日志文件路径 | R:code:tools/replay_log.py | A:setup_logging, JsonlFormatter | S:重复调用会先摘掉自己装过的 handler，避免 handler 堆积；判断依据是 handler 上的自定义标记，不得改用「清空 root.handlers」，那会误删调用方自己的 handler
+__init__.py[CG2T]: F:把 src 标记为源码包 | R:- | A:- | S:只有一行注释，但子包用点号路径导入，删掉会让 python -m src.main 直接失效
+
+===D:/edge/projects/club/gongchuang-vision/src/devices/===
+camera.py[IH7T]: F:相机源（USB/视频/图片目录）与主摄加扫码相机的合成工厂 | R:code:src/devices/vision.py, code:config/default.yaml | A:make_camera, MultiCamera, USBCamera | S:qr_index 与 main_index 相同时退化为单摄；扫码相机的读失败会回落到主摄，所以扫码失败不一定说明扫码相机没插
+link.py[IN8M]: F:链路实现：串口收发与按需问话的 MockMcu 模拟器 | R:code:src/core/protocol.py, code:src/core/fsm.py | A:SerialLink, MockMcu, McuLink | S:MockMcu 重发沿用同一 seq 与同一内容，视觉靠这一点认出同一个请求；对准请求按 l、α、h 三个 uint16 打包，h 缺省 600 且本该随升降变化
+sim_scene.py[TQ6S]: F:无硬件的合成感知场景，直接合成三条任务的测量，并为调试叠加图提供无抖动的观测 | R:code:src/algorithms/ring_detect.py, code:src/algorithms/turntable.py, code:src/main.py | A:SimScene, advance, ring, turntable | S:转盘起点角度由停机角与角速度反推，使停机那一刻正好有工位落在取料点；preview=True 时不消耗随机序列，否则看画面会改变本次运行的结果
+vision.py[IH8M]: F:把相机帧包装成 qr/turntable/ring 三个感知入口，并给出 focal_px 与调试用的预览 | R:code:src/algorithms/ring_detect.py, code:src/algorithms/turntable.py, code:src/algorithms/geometry.py, code:src/devices/debugview.py | A:VisionPerceive, ring, turntable, qr, focal_px, preview | S:没有外参时 mm_per_px 与 focal_px 都返回 None 而不是 1.0，调用方据此回没准备好；preview 与三条任务共用检出缓存，只读一帧
+__init__.py[CG2T]: F:把设备层标记为包 | R:- | A:- | S:空包标记；相机与链路实现各自独立成模块，本文件不承担装配职责
+debugview.py[SL8L]: F:实时调试叠加图：把主圆、色块、取料点画回相机画面，并用滑条现调 target/color 参数 | R:code:src/devices/vision.py, code:src/devices/sim_scene.py, code:src/algorithms/ring_detect.py | A:DebugView, draw, hud_lines, apply_params, data_from_perceive, data_from_scene | S:必须画在帧的副本上，画到原帧会让绿圈被下一帧当成真圆检出；滑条要原地改 cfg 里已有的 dict，换新 dict 对正在跑的检测无效；标签要避开参数面板，否则被面板盖住
+
+===D:/edge/projects/club/gongchuang-vision/tools/===
+calibrate_camera.py[XL6S]: F:用成对实测点拟合相机外参并写出 yaml | R:code:src/algorithms/geometry.py | A:main, _pairs | S:必须用 --pair px,py,mm,mm 传点，分开传 --px/--mm 会被 argparse 当成选项——车体毫米坐标常为负值；残差大于 10mm 判为点配对或单位有误并返回非零
+replay_log.py[XO5T]: F:把 JSONL 运行日志逐行打印成 t、状态与事件摘要 | R:code:src/logsetup.py | A:main | S:遇到不可解析的行立即报错并以非零码退出，不跳过——复盘时静默跳过会漏掉真正的问题
+calibrate_measure.py[XM6M]: F:量尺标定：在画面上量一段已知长度，得出尺度与 focal_px 并写入外参 yaml | R:code:src/algorithms/geometry.py | A:main, scale_from_span, focal_px_from, span_px, offset_mm, write_calib | S:只解决一个像素多长，不拟合旋转平移；写 yaml 时保留已有的 rot/tx/ty；--height 填错会让 focal_px 按比例错且不报错
