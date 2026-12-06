@@ -83,7 +83,10 @@ color:
 #   任务 2（转盘颜色）用它把色块像素换成毫米——转盘上没有已知尺寸物，尺度只能来自这里；
 #   任务 3（对准主圆）优先用主圆外圈实测，外圈量不到时用请求里的相机高度按
 #   h / focal_px 现算，所以外参里的 focal_px 要标出来。
-# 生成：python tools/calibrate_camera.py --pair px_x,px_y,mm_x,mm_y --out config/camera_calib.yaml
+# 生成：python tools/calibrate_measure.py --camera 0 --known-mm 120 --height 600 \
+#         --out config/camera_calib.yaml
+#    （量尺标定，会同时写 scale_mm_per_px 与 focal_px；
+#      需要旋转/平移这类完整外参时才用 python tools/calibrate_camera.py）
 camera_calib_file: config/camera_calib.example.yaml
 log_dir: logs
 # make_camera 工厂输入：replay 指向视频文件或图片目录；sim 供 ImageFolder 循环回放

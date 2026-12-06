@@ -28,7 +28,7 @@
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-全部 260 项测试**无需任何硬件**。覆盖范围：
+全部 274 项测试**无需任何硬件**。覆盖范围：
 
 - 协议层：帧编解码往返、粘包/断包/坏校验、CRC 与数据手册对齐；
 - 文档对账：`docs/protocol-v2.2.0.md` 的表 1-4~1-12、任务长度、字节级样例必须与实现逐项一致；
@@ -148,13 +148,23 @@ V2.2.0 取消位姿纠正。放置原料时视觉只量画面中心附近**那�
 2. **量物料直径**：填进 `turntable.material_radius_mm`。用 `containment` 策略时它直接决定边界圆半径；用 `motion` 策略时只用于日志。
 3. **确定取料点在画面里的位置**：填进 `turntable.pick_point_mm`（相对光轴，mm）。缺省 `(0, 0)` 表示画面中心。
 4. **量转盘停机时长**：据此确认 `timing.turntable_timeout_s` 是否盖得住一次完整等待。缺省 3s，转盘 6 秒一圈时偏短，现场要实测。
-5. **标相机外参（必做，否则任务 2 一直答不出来）**：
+5. **标相机（必做，否则任务 2 一直答不出来）**，两条命令按用途选：
+
+   **a. 量尺标定 `calibrate_measure.py`——在画面上量一段已知长度。** 日常用这个：
+   ```bash
+   python tools/calibrate_measure.py --camera 0 \
+       --known-mm 120 --height 600 --out config/camera_calib.yaml
+   ```
+   依次点参考长度的两个端点（主圆外圈直径、物料直径、直尺都行），就得到 `scale_mm_per_px`；`--height` 填**量的时候**相机离地高度，工具同时写进 `focal_px = 高度 ÷ 尺度`，此后高度变化时任务码 3 的尺度会自动跟着算，不必重标。加 `--pick-point` 可顺带量取料点位置，加 `--sample-hsv 6` 可点 6 下物料输出 HSV 阈值建议。没相机时用 `--image frame.png`，或 `--from-points x1,y1,x2,y2` 走非交互。
+
+   **b. 成对点标定 `calibrate_camera.py`——已知若干点在电机坐标系里的位置。** 需要旋转/平移或要用单应时才用它：
    ```bash
    python tools/calibrate_camera.py \
        --pair 170,240,-150,0 --pair 470,240,150,0 \
        --out config/camera_calib.yaml
    ```
-   给的 `mm_x, mm_y` 是**两个标定点在电机坐标系里的位置**（x 沿车头、y 朝车身外，mm）。V2.2.0 只用外参的**尺度**一项，所以真正要紧的是你量的两点间距与像素间距之比；原点取哪里不影响尺度，但两点必须量准且单位是 mm。工具打印每点残差，**>10mm 说明点配对错了或单位不是 mm**，别急着上车。标完把 `camera_calib_file` 指向这个文件——任务 2（转盘颜色）没有外参就永远答不出来，而程序不会因为缺外参而拒绝启动，现场很难分辨是「没标定」还是「没看到东西」。
+
+   两者的 `mm_x, mm_y` 都是**电机坐标系里的位置**（x 沿车头、y 朝车身外，mm）。注意 `calibrate_measure.py` 只覆盖 `scale_mm_per_px` 与 `focal_px`，文件里原有的 `rot_deg`/`tx_mm`/`ty_mm` 会保留下来。工具打印每点残差，**>10mm 说明点配对错了或单位不是 mm**，别急着上车。标完把 `camera_calib_file` 指向这个文件——任务 2（转盘颜色）没有外参就永远答不出来，而程序不会因为缺外参而拒绝启动，现场很难分辨是「没标定」还是「没看到东西」。
 6. **现调检出参数**：对着实拍画面调 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大）。
 7. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限。
 8. **扫码相机**：`camera.qr_index` 指向花雀广角相机索引；把 WeChatQRCode 的 4 个模型文件放好，`camera.qr_model_dir` 指向该目录——**留空会退化成 OpenCV 内建缺省模型，远距离小码识读率明显下降**。
@@ -192,7 +202,8 @@ src/devices/       # ② 设备层：camera（USB/Video/ImageFolder/多摄）、
 src/core/          # ③ 调度层：crc、protocol（帧编解码与任务码）、taskplan（二维码语义）、fsm（状态机）
 src/main.py        # ④ 入口：--mode live|replay|sim
 tests/             # pytest：算法单测 + 协议/文档对账 + 端到端（sim 与合成图 live 链路）
-tools/             # calibrate_camera.py 外参标定、replay_log.py 日志复盘
+tools/             # calibrate_measure.py 量尺标定（scale + focal_px）、
+                   # calibrate_camera.py 成对点外参拟合、replay_log.py 日志复盘
 docs/              # protocol-v2.2.0.md（电控冻结文档；v2.1.0/v2.0.0 保留作历史）
                    # + v2.2.0-comm-demo.html（通信全过程演示）
                    # + arm-comm-demo.html / arm-motion-demo.html（V2.1.0 几何演示，含作废提示）
@@ -209,7 +220,7 @@ docs/              # protocol-v2.2.0.md（电控冻结文档；v2.1.0/v2.0.0 保
 - **任务 3 的请求必须带相机高度 h**：尺度与高度成正比，固定 `scale_mm_per_px` 只在标定高度上成立。h 填 0 视同「没量到」，视觉回 `ST_NOT_READY` 而不是拿旧值顶替。任务 2 的请求没有 h 字段，仍用标定时的 `scale_mm_per_px`——**取料时的相机高度必须与标定高度基本一致**，否则那条路的毫米坐标会按比例偏移，且不会报错。
 - **所有真实尺寸尚未实测**：`target.ring_outer_mm`（缺省 120mm）、`turntable.material_radius_mm`（缺省 25mm）、`turntable.pick_point_mm`（缺省画面中心）目前都是占位值。**主圆外圈直径是对准精度的唯一尺度来源**，填错会让 `d` 整体按比例偏；物料半径与取料点直接影响转盘颜色判定。这三项必须在场地实测后替换。
 - **转盘识别未在真实转盘上验证**：链路是通的（色块检出 → 换毫米 → 停稳判定 → 选颜色），但只在合成场景里跑过。真实工况的两个已知风险：物料侧面反光会让 HSV 阈值不稳；转盘停机后可能仍有极慢的爬行，`tol_mm` 与 `hold_s` 需要现场调。
-- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（260 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
+- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（274 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
 - **相机读取为同步单线程**：`CameraSource.read()` + 检测在 `fsm.step` 内联执行，未做相机线程→帧队列。慢帧期间取帧间隔会顺延，转盘停稳判定的实际帧率低于 `frame_interval_ms` 的名义值。
 - **结构化 JSONL 日志尚未接线**：`setup_logging()` 已装配 handler，但业务代码仍只往 `log_events` 里记事件，`logs/*.jsonl` 目前是空文件——复盘工具读它只能读到空。
 - **尺度只在主圆外圈可见时是实测值**：外圈被画面裁掉或像素半径不足 2px 时改用请求里的高度按 `h ÷ focal_px` 换算，此时状态仍是 `ST_OK`、质量档降一级；高度没报（填 0）且没有 `focal_px` 时回 `ST_NOT_READY`。电控看不到「外圈实测还是高度换算」这一差别（V2.2.0 的结果体只有 d 与 α），只在日志的 `ALIGN` 事件（第 5 项是质量档）里体现。

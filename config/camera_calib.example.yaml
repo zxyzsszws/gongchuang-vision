@@ -1,6 +1,9 @@
 # 相机外参示例（像素 → 车身毫米）。**必须用实测值替换后再跑 live/replay。**
 #
-# 生成方式（两对已知点即可）：
+# 日常标定用量尺工具（在画面上点两下量一段已知长度）：
+#   python tools/calibrate_measure.py --camera 0 ^
+#       --known-mm 120 --height 600 --out config/camera_calib.yaml
+# 需要旋转/平移这类完整外参时才用成对点拟合：
 #   python tools/calibrate_camera.py ^
 #       --pair 170,240,-150,0 --pair 470,240,150,0 ^
 #       --out config/camera_calib.yaml
@@ -25,6 +28,7 @@ image_to_robot:
 # 怎么量：在高度 h1 下量出 scale1，则 focal_px = h1 / scale1。
 # 例：h=600mm 时量得 1.5mm/px → focal_px = 400。
 # 也可以换一个高度 h2 复测，得到 scale2，验证 focal_px 是否一致。
+# 这条由 `tools/calibrate_measure.py --height <h>` 自动算出并写入。
 #
 # 注意：scale_mm_per_px 仍然被任务 2（转盘颜色）使用，而任务 2 的请求不带高度，
 # 所以取料时的相机高度要与这份 scale 的标定高度基本一致，否则那条路的毫米坐标
