@@ -28,7 +28,7 @@
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-全部 274 项测试**无需任何硬件**。覆盖范围：
+全部 302 项测试**无需任何硬件**。覆盖范围：
 
 - 协议层：帧编解码往返、粘包/断包/坏校验、CRC 与数据手册对齐；
 - 文档对账：`docs/protocol-v2.2.0.md` 的表 1-4~1-12、任务长度、字节级样例必须与实现逐项一致；
@@ -36,7 +36,8 @@
 - 转盘停稳：两种策略（累计位移 / 边界圆）各自的判据与边界情况；
 - 任务计划：二维码四组数字的分组规则、按颜色配对算第二批暂存区靶号；
 - 端到端：MockMcu 按真实电控的方式问话（等不到结果就重发原帧）→ 视觉逐条作答；
-- live 链路：合成图像 → 检出主圆/色块 → 外参换算 → 结果。
+- live 链路：合成图像 → 检出主圆/色块 → 外参换算 → 结果；
+- 调试叠加图：画图不改原帧、面板文字全 ASCII、滑条写回同一份 dict、无显示器时降级、开着窗口不改变运行结果。
 
 `pytest.ini` 已设 `pythonpath=.`，在仓库根目录运行即可。
 
@@ -45,8 +46,10 @@
 ## 3. 三种运行模式
 
 ```bash
-python -m src.main --config config/default.yaml --mode sim|replay|live [--max-seconds 120]
+python -m src.main --config config/default.yaml --mode sim|replay|live [--max-seconds 120] [--debug]
 ```
+
+`--debug` 打开实时叠加图（见下文），`--no-debug` 强制关闭；不带这两个参数时看 `debug_view.enabled`。
 
 | 模式 | 链路 | 图像来源 | 需要的硬件 | 用途 |
 |---|---|---|---|---|
@@ -55,6 +58,40 @@ python -m src.main --config config/default.yaml --mode sim|replay|live [--max-se
 | `live` | SerialLink 真实串口 | USBCamera（`camera.main_index` 主圆 + `camera.qr_index` 扫码） | 相机 + 串口 + **已标定相机外参** | 赛场实机运行与参数现调 |
 
 视觉单元是应答方，不判断比赛何时结束，因此没有「完成」这个终态。退出码只区分「运行到时限」与「进入安全停止」。
+
+### 实时叠加图（调参数用）
+
+调参最费时间的不是改 yaml，而是改完不知道画面里到底发生了什么。加 `--debug` 会弹出一个窗口，把相机画面和识别结果画在一起：
+
+```bash
+python -m src.main --mode live --debug
+```
+
+窗口里能看到：
+
+| 画的东西 | 颜色 | 含义 |
+|---|---|---|
+| 画面中心十字 | 白 | 光轴落点。像素偏移全部相对它算 |
+| 每个同心圆靶 | 青细圈 + `T1 r=60 n=4` | 圈数 `n` 低于 `target.min_rings` 的不会被选成主圆 |
+| 主圆 | 绿粗圈 + 十字 + 从光轴指过去的箭头 | 就是 `_do_align` 实际用的那个圆；标签给半径、圈数、像素偏移与毫米偏移 |
+| 取料点 | 黄叉 `PICK` | `turntable.pick_point_mm` 在画面里的位置 |
+| 边界圆 | 黄细圈 | 只在 `stop_strategy: containment` 时画，半径 = 物料半径 × margin |
+| 色块 | 按色号上色 + `c4 PICK` | 被选中的那个（离取料点最近）会多标一个 `PICK`；距离与半径写在左上角面板里 |
+
+左上角面板给出 `mm/px`、`focal_px`、主圆偏移、最近色块、当前检出参数，以及 FSM 的三条任务计数与 `bad`/`resend`。没有外参时 `mm/px` 会显式显示为 `-`，不会假装成 1.0。
+
+**滑条窗口**（`debug_view.trackbars: true`）能直接改 `search_radius`、`min_rings`、`min_circularity`、`min_fill`、`threshold_c`、`min_area`，拖完立刻生效——因为改的是 `VisionPerceive` 持有的同一份 dict。**但不会落盘**：调好之后要把数值抄回 `config/default.yaml`，否则下次启动又回到旧值。
+
+按键：`q` 或 `Esc` 退出，`p` 暂停/继续，`s` 把当前叠加图存成 PNG（存到 `log_dir`）。
+
+`sim` 模式下没有相机帧，窗口里是一张灰底网格的合成底图，但主圆、色块、取料点、面板都照常画——没有硬件时也能验证叠加图本身画得对不对。
+
+四点实现上的约束，都是「不这么做就会悄悄出错」：
+
+- 叠加图**画在帧的副本上**。画到原帧上，绿圈会留在下一帧的输入里，被当成真的同心圆检出，于是参数越调越偏。
+- 打开后**不改任何测量结果**。sim 的 `ring`/`turntable` 走 `preview=True`：不加抖动、不消耗随机序列，所以开着窗口跑出的 `d` 与关着窗口跑出的完全一致。
+- 默认**关闭**，且没有显示器时自动降级（只打印一行警告，主循环照常跑）。Jetson 上常常没有屏幕，没必要每次启动都试一次。
+- 文字标签会**主动避开左上角面板**。面板是最后画的、压在最上层，主圆靠左上时它的 `MAIN` 标签正好落在面板底下——两层字互相盖住，看着像"没画出主圆"。
 
 ## 4. 通信要点（细节见协议文档）
 
@@ -140,6 +177,7 @@ V2.2.0 取消位姿纠正。放置原料时视觉只量画面中心附近**那�
 | `turntable` | `stop_strategy` 停稳策略、`pick_point_mm` 取料点相对光轴的位置、`material_radius_mm` 物料半径、`tol_mm`/`hold_s`/`pick_tol_mm` motion 策略参数、`containment_margin` 边界圆系数 |
 | `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180）——**现场光照下必调** |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl` |
+| `debug_view` | 实时叠加图：`enabled` 是否打开（默认关，命令行 `--debug`/`--no-debug` 可临时覆盖）、`interval_ms` 刷新间隔、`trackbars` 是否开滑条窗口、`scale` 显示缩放 |
 | `replay_path` / `sim_images` | replay 的视频/图片目录；sim 的循环图片源 |
 
 ## 6. 赛前现场标定 Checklist
@@ -165,8 +203,8 @@ V2.2.0 取消位姿纠正。放置原料时视觉只量画面中心附近**那�
    ```
 
    两者的 `mm_x, mm_y` 都是**电机坐标系里的位置**（x 沿车头、y 朝车身外，mm）。注意 `calibrate_measure.py` 只覆盖 `scale_mm_per_px` 与 `focal_px`，文件里原有的 `rot_deg`/`tx_mm`/`ty_mm` 会保留下来。工具打印每点残差，**>10mm 说明点配对错了或单位不是 mm**，别急着上车。标完把 `camera_calib_file` 指向这个文件——任务 2（转盘颜色）没有外参就永远答不出来，而程序不会因为缺外参而拒绝启动，现场很难分辨是「没标定」还是「没看到东西」。
-6. **现调检出参数**：对着实拍画面调 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大）。
-7. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限。
+6. **现调检出参数**：加 `--debug` 开着叠加图调，比只看日志快得多——拖滑条改 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大），画面上会立刻显示哪个圆被选成主圆、圈数差多少。**调好要把数值抄回 `config/default.yaml`**，滑条不会落盘。
+7. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；`--debug` 下滑条改 `color.min_area`，画面上会立刻多出/少掉色块圈，左上角面板给出最近色块的半径与到取料点的距离。
 8. **扫码相机**：`camera.qr_index` 指向花雀广角相机索引；把 WeChatQRCode 的 4 个模型文件放好，`camera.qr_model_dir` 指向该目录——**留空会退化成 OpenCV 内建缺省模型，远距离小码识读率明显下降**。
 
 ## 7. 赛后日志复盘
@@ -198,13 +236,15 @@ python tools/replay_log.py logs/run_xxx.jsonl
 ```
 config/            # default.yaml（全部参数）+ camera_calib*.yaml（相机外参）
 src/algorithms/    # ① 纯函数层：qr_parse/qr_decode/color_detect/ring_detect/turntable/arm/geometry
-src/devices/       # ② 设备层：camera（USB/Video/ImageFolder/多摄）、vision（感知管线）、sim_scene、link
+src/devices/       # ② 设备层：camera（USB/Video/ImageFolder/多摄）、vision（感知管线）、
+                   #    debugview（实时叠加图，默认关）、sim_scene、link
 src/core/          # ③ 调度层：crc、protocol（帧编解码与任务码）、taskplan（二维码语义）、fsm（状态机）
 src/main.py        # ④ 入口：--mode live|replay|sim
 tests/             # pytest：算法单测 + 协议/文档对账 + 端到端（sim 与合成图 live 链路）
 tools/             # calibrate_measure.py 量尺标定（scale + focal_px）、
                    # calibrate_camera.py 成对点外参拟合、replay_log.py 日志复盘
 docs/              # protocol-v2.2.0.md（电控冻结文档；v2.1.0/v2.0.0 保留作历史）
+                   # + architecture.md（mermaid 架构图：分层、调用链、尺度回退、数据类型、叠加图数据流）
                    # + v2.2.0-comm-demo.html（通信全过程演示）
                    # + arm-comm-demo.html / arm-motion-demo.html（V2.1.0 几何演示，含作废提示）
                    # + superpowers/specs 设计文档
@@ -220,7 +260,8 @@ docs/              # protocol-v2.2.0.md（电控冻结文档；v2.1.0/v2.0.0 保
 - **任务 3 的请求必须带相机高度 h**：尺度与高度成正比，固定 `scale_mm_per_px` 只在标定高度上成立。h 填 0 视同「没量到」，视觉回 `ST_NOT_READY` 而不是拿旧值顶替。任务 2 的请求没有 h 字段，仍用标定时的 `scale_mm_per_px`——**取料时的相机高度必须与标定高度基本一致**，否则那条路的毫米坐标会按比例偏移，且不会报错。
 - **所有真实尺寸尚未实测**：`target.ring_outer_mm`（缺省 120mm）、`turntable.material_radius_mm`（缺省 25mm）、`turntable.pick_point_mm`（缺省画面中心）目前都是占位值。**主圆外圈直径是对准精度的唯一尺度来源**，填错会让 `d` 整体按比例偏；物料半径与取料点直接影响转盘颜色判定。这三项必须在场地实测后替换。
 - **转盘识别未在真实转盘上验证**：链路是通的（色块检出 → 换毫米 → 停稳判定 → 选颜色），但只在合成场景里跑过。真实工况的两个已知风险：物料侧面反光会让 HSV 阈值不稳；转盘停机后可能仍有极慢的爬行，`tol_mm` 与 `hold_s` 需要现场调。
-- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（274 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
+- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（302 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
+- **调试叠加图只在本地验证过**：窗口、滑条、`cv2.waitKey` 都在 Windows 本机跑通，Jetson 上的 OpenCV 构建未必带 GUI 后端——真机打不开窗口时会降级成一行警告，不是崩溃，但也意味着那台机器上没法用滑条现调，只能改 yaml 重启。
 - **相机读取为同步单线程**：`CameraSource.read()` + 检测在 `fsm.step` 内联执行，未做相机线程→帧队列。慢帧期间取帧间隔会顺延，转盘停稳判定的实际帧率低于 `frame_interval_ms` 的名义值。
 - **结构化 JSONL 日志尚未接线**：`setup_logging()` 已装配 handler，但业务代码仍只往 `log_events` 里记事件，`logs/*.jsonl` 目前是空文件——复盘工具读它只能读到空。
 - **尺度只在主圆外圈可见时是实测值**：外圈被画面裁掉或像素半径不足 2px 时改用请求里的高度按 `h ÷ focal_px` 换算，此时状态仍是 `ST_OK`、质量档降一级；高度没报（填 0）且没有 `focal_px` 时回 `ST_NOT_READY`。电控看不到「外圈实测还是高度换算」这一差别（V2.2.0 的结果体只有 d 与 α），只在日志的 `ALIGN` 事件（第 5 项是质量档）里体现。

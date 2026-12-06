@@ -36,6 +36,16 @@ V2.2.0 的像素换毫米**不需要平移与旋转**：
 所以外参不是「不填就不许跑」，而是「转盘那条路和兜底尺度要用它」。没有外参时
 宁可回「没准备好」，也不拿一个凭空假设的 mm/px 去算——那种结果大小全错、形状
 与方向却正常，电控照着挪只会越挪越偏，还不报错。
+
+## 调试叠加图
+
+``preview()`` 把这一层已经算过的帧与检出交出去，供 ``devices/debugview.py`` 画
+叠加图（默认关闭，``--debug`` 打开）。它与 ``ring`` / ``turntable`` 共用同一份
+检出缓存，所以调参时看到的就是主流程判的那一份，不会各挑各的。
+
+叠加图**只读不写**：画在帧的副本上。若画到原帧，绿圈会留在下一帧的输入里，被
+当成真的同心圆检出，参数就越调越偏——这种错不会抛异常，只会让现场觉得「越调
+越奇怪」。
 """
 from ..algorithms.color_detect import detect_colors
 from ..algorithms.ring_detect import detect_targets, pick_main
@@ -57,6 +67,8 @@ class VisionPerceive:
         self._blobs_cache = None
         target_cfg = cfg.get("target") or {}
         self._target_cfg = target_cfg
+        # 最近一次解出的二维码文本：只为调试叠加图显示，不参与任何判定
+        self.last_qr_text = None
 
     # ---------- 帧与检出 ----------
 
@@ -136,7 +148,9 @@ class VisionPerceive:
         if not ok or img is None:
             return None
         model_dir = (self._cfg.get("camera") or {}).get("qr_model_dir")
-        return decode_qr(img, model_dir)
+        text = decode_qr(img, model_dir)
+        self.last_qr_text = text      # 供调试叠加图显示，不影响返回值
+        return text
 
     def has_extrinsics(self) -> bool:
         return self._calib is not None
@@ -185,3 +199,30 @@ class VisionPerceive:
 
     def __getitem__(self, key):
         return getattr(self, key)
+
+    # ---------- 调试叠加图 ----------
+
+    def preview(self):
+        """给调试叠加图取一帧：``(画面, 同心圆靶列表, 原始色块)``。
+
+        与 ``ring`` / ``turntable`` 共用同一份检出缓存，所以**同一帧**只算一次：
+        主流程刚算完的那一帧可以直接画出来，反过来叠加图算过的也不会白算。
+
+        这里会主动读一帧新画面（调参时想看到的是"现在"）。代价是这一帧之后
+        主流程的检测会重算一次——所以只在 ``debug_view.enabled`` 打开时才会调用，
+        而且刷新间隔是 100ms 而不是每帧。
+
+        相机没帧时返回 ``None``（不是空元组）：调用方要区分「没有画面」与
+        「画面里什么都没有」，前者要提示相机没开。
+        """
+        img = self._read()
+        if img is None:
+            return None
+        if self._targets_cache is None:
+            self._targets_cache = detect_targets(img, self._target_cfg)
+        if self._blobs_cache is None:
+            self._blobs_cache = detect_colors(
+                img,
+                self._color_cfg.get("hsv_table") or {},
+                float(self._color_cfg.get("min_area", 200.0)))
+        return img, list(self._targets_cache), tuple(self._blobs_cache)

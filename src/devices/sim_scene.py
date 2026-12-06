@@ -83,35 +83,51 @@ class SimScene:
         self.focal_px = self.camera_height_mm / self.mm_per_px
         self.now = 0.0
         self.frame_size = lambda: (FRAME_W, FRAME_H)
+        # 最近一次解出的二维码文本：只为调试叠加图显示，不参与任何判定
+        self.last_qr_text = None
 
     # ---------- 内部 ----------
 
-    def _jitter(self):
+    def _jitter(self, preview=False):
+        """合成观测的高斯抖动。
+
+        ``preview=True`` 时返回 0 且**不消耗随机序列**：调试叠加图只是为了看
+        画面，不该改变被观察的那次运行。否则开着窗口跑出来的 d 与关着窗口跑
+        出来的 d 不一样，sim 的「完全可复现」就没了。
+        """
+        if preview:
+            return 0.0
         return self._rng.gauss(0.0, self._sigma)
 
     # ---------- perceive 三键 ----------
 
     def qr(self):
         self._qr_calls += 1
-        return QR_TEXT if self._qr_calls >= self._qr_at else None
+        text = QR_TEXT if self._qr_calls >= self._qr_at else None
+        self.last_qr_text = text      # 供调试叠加图显示，不影响返回值
+        return text
 
-    def ring(self):
+    def ring(self, preview=False):
         """主圆的像素域观测；``ring_body`` 为 None 表示画面里没有主圆。
 
         图像 y 朝下，所以毫米域的 +y（朝车外）对应像素的 −y。
+
+        ``preview=True`` 供调试叠加图使用：不加抖动、不消耗随机序列，因此
+        看画面不会改变本次运行的结果。
         """
         if self.ring_body is None:
             return None
         bx, by = self.ring_body
         k = self.mm_per_px
-        cx = FRAME_W / 2.0 + (bx + self._jitter()) / k
-        cy = FRAME_H / 2.0 - (by + self._jitter()) / k
+        cx = FRAME_W / 2.0 + (bx + self._jitter(preview)) / k
+        cy = FRAME_H / 2.0 - (by + self._jitter(preview)) / k
         return TargetObs((cx, cy), self.ring_radius_px, self.ring_rings)
 
-    def turntable(self):
+    def turntable(self, preview=False):
         """转盘那一帧的色块（毫米，原点在相机光轴落点）与尺度。
 
         转盘停住后位置不再变化，「连续几帧不动」这条策略自然能判出停稳。
+        ``preview=True`` 同 ``ring``：不加抖动、不消耗随机序列。
         """
         out = []
         r = self.station_radius_mm
@@ -119,9 +135,9 @@ class SimScene:
             ang01 = (self._angle01 + 1200 * k) % 3600
             a = math.radians(ang01 / 10.0)
             out.append(Blob(center=(self.center[0] + r * math.cos(a)
-                                    + self._jitter(),
+                                    + self._jitter(preview),
                                     self.center[1] + r * math.sin(a)
-                                    + self._jitter()),
+                                    + self._jitter(preview)),
                             area=math.pi * (MATERIAL_DIAMETER_MM / 2.0) ** 2,
                             color=color))
         # 合成场景里色块本来就在毫米域，换算比例取 1

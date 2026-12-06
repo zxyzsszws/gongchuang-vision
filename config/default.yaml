@@ -92,3 +92,16 @@ log_dir: logs
 # make_camera 工厂输入：replay 指向视频文件或图片目录；sim 供 ImageFolder 循环回放
 replay_path: tests/fixtures/imgs
 sim_images: tests/fixtures/imgs
+
+# 实时调试叠加图（默认关闭；命令行 --debug / --no-debug 可临时覆盖）
+#   enabled:   打开后弹出一个窗口，把相机画面与识别结果画在一起，并附参数面板
+#   interval_ms: 叠加图刷新间隔。太低会拖慢主循环，太高看不清转盘在动
+#   trackbars: 是否另开一个滑条窗口，拖动即可改 target / color 参数（不落盘）
+#   scale:     显示缩放。Jetson 屏幕小时设 0.5 更省地方
+# 注意：叠加图画在帧的副本上，不影响识别；但调参结果只在本次运行有效，
+#       调好之后要把数值抄回本文件，否则下次启动又回到旧值。
+debug_view:
+  enabled: false
+  interval_ms: 100
+  trackbars: true
+  scale: 1.0

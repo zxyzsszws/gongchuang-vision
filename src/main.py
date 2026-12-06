@@ -8,6 +8,7 @@ V2.2.0 的视觉只做三件事，全部**按需应答**，所以装配很轻：
   ``camera_calib_file`` 应当提供：任务 2（转盘颜色）的尺度只能来自外参，缺了会
   一律回「没准备好」；任务 3（对准主圆）优先用主圆外圈实测，量不到时按请求里的
   相机高度与 ``focal_px`` 现算，两者都没有才回「没准备好」。两种情况都不会瞎猜尺度。
+- ``--debug``：弹出实时叠加图，把识别结果画在画面上并带滑条，用来现调参数。
 """
 import argparse
 import time
@@ -65,7 +66,7 @@ def _sim_dialog(mcu, now):
         mcu.request_align(now)
 
 
-def run(cfg_path, mode, max_seconds=120.0):
+def run(cfg_path, mode, max_seconds=120.0, debug=None):
     cfg = load_config(cfg_path)
 
     if mode == "sim":
@@ -75,6 +76,19 @@ def run(cfg_path, mode, max_seconds=120.0):
 
     fsm = MatchFSM(cfg, link, perceive)
 
+    # 调试叠加图：默认关闭，配置或命令行显式打开才装配。
+    # 它只在主循环里按固定间隔刷一帧，不改任何测量行为。
+    view = None
+    want_debug = _debug_enabled(cfg) if debug is None else bool(debug)
+    if want_debug:
+        from .devices.debugview import DebugView
+
+        dv = cfg.get("debug_view") or {}
+        view = DebugView(cfg, interval_ms=dv.get("interval_ms", 100),
+                         trackbars=dv.get("trackbars", True),
+                         scale=dv.get("scale", 1.0),
+                         log_dir=cfg.get("log_dir", "logs"))
+
     if mode == "sim":
         # 虚拟时钟：固定 dt 逐步驱动，无墙钟竞态 → e2e 完全确定性、可复现。
         now, dt = 0.0, 0.02
@@ -83,13 +97,31 @@ def run(cfg_path, mode, max_seconds=120.0):
             _sim_dialog(link, now)
             perceive.advance(dt)
             fsm.step(now)
+            if view is not None and view.due(now):
+                if not view.update(perceive, fsm, now):
+                    break
             now += dt
     else:
         t0 = time.monotonic()
         while time.monotonic() - t0 < max_seconds and fsm.state != "SAFESTOP":
-            fsm.step(time.monotonic() - t0)
+            now = time.monotonic() - t0
+            fsm.step(now)
+            if view is not None and view.due(now):
+                if not view.update(perceive, fsm, now):
+                    break
             time.sleep(0.02)
+
+    if view is not None:
+        view.close()
     return fsm
+
+
+def _debug_enabled(cfg):
+    """``debug_view.enabled`` 或旧式布尔写法都认。缺省关闭。"""
+    dv = cfg.get("debug_view")
+    if isinstance(dv, dict):
+        return bool(dv.get("enabled", False))
+    return bool(dv)
 
 
 def main(argv=None):
@@ -98,11 +130,17 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["sim", "live", "replay"], default=None,
                     help="缺省读配置 mode 键")
     ap.add_argument("--max-seconds", type=float, default=120.0)
+    grp = ap.add_mutually_exclusive_group()
+    grp.add_argument("--debug", dest="debug", action="store_true",
+                     default=None, help="强制打开实时叠加图")
+    grp.add_argument("--no-debug", dest="debug", action="store_false",
+                     help="强制关闭实时叠加图")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     setup_logging(cfg.get("log_dir", "logs"))  # 结构化 JSONL 运行日志（复盘用）
     mode = args.mode or cfg.get("mode", "sim")
-    fsm = run(args.config, mode, max_seconds=args.max_seconds)
+    fsm = run(args.config, mode, max_seconds=args.max_seconds,
+              debug=args.debug)
     for e in fsm.log_events:  # 状态迁移与关键事件
         print(e)
     # 视觉单元是按需应答的仪器，不判断比赛何时结束，因此没有「完成」这个终态。
