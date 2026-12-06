@@ -71,7 +71,7 @@ TASKS = (TASK_SCAN, TASK_TURNTABLE, TASK_ALIGN)
 REQ_LEN = {
     TASK_SCAN: 1,           # 任务码
     TASK_TURNTABLE: 1,      # 任务码
-    TASK_ALIGN: 5,          # 任务码 + l(2) + α(2)
+    TASK_ALIGN: 7,          # 任务码 + l(2) + α(2) + h(2)
 }
 
 # 结果的数据段长度（含 echo_seq、任务码、状态那 3 字节）。文档「表 1-6」。

@@ -52,14 +52,17 @@ class MockMcu:
     """按需问话的机器人主控模拟器。
 
     - ``arm_l_mm`` / ``arm_alpha_deg``：问对准时上报的臂状态；
+    - ``camera_height_mm``：问对准时上报的相机离地高度。**这个量随升降变化**，
+      视觉用它换算尺度，所以模拟器像真电控一样每次都报；
     - ``retry``：等不到结果时重发原请求的次数上限；
     - ``retry_s``：每次重发前等多久。
     """
 
     def __init__(self, arm_l_mm=600.0, arm_alpha_deg=0.0,
-                 retry=3, retry_s=DEFAULT_RETRY_S):
+                 camera_height_mm=600.0, retry=3, retry_s=DEFAULT_RETRY_S):
         self.arm_l_mm = float(arm_l_mm)
         self.arm_alpha_deg = float(arm_alpha_deg)
+        self.camera_height_mm = float(camera_height_mm)
         self.retry = int(retry)
         self.retry_s = float(retry_s)
 
@@ -166,13 +169,15 @@ class MockMcu:
         """任务 2：问取料点是哪个颜色。"""
         return self._request(TASK_TURNTABLE, b"", now)
 
-    def request_align(self, now=0.0, l_mm=None, alpha_deg=None):
-        """任务 3：上报臂状态，要 d 与 α 把相机对准主圆。"""
+    def request_align(self, now=0.0, l_mm=None, alpha_deg=None, height_mm=None):
+        """任务 3：上报臂状态与相机高度，要 d 与 α 把相机对准主圆。"""
         l = self.arm_l_mm if l_mm is None else l_mm
         a = self.arm_alpha_deg if alpha_deg is None else alpha_deg
+        h = self.camera_height_mm if height_mm is None else height_mm
         alpha01 = int(round(a * 10.0)) & 0xFFFF
-        return self._request(TASK_ALIGN,
-                             struct.pack("<HH", int(round(l)), alpha01), now)
+        return self._request(
+            TASK_ALIGN,
+            struct.pack("<HHH", int(round(l)), alpha01, int(round(h))), now)
 
     def sent_cmd_ids(self):
         """电控发出过的帧的命令码（含重发）。"""

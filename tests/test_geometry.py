@@ -88,6 +88,27 @@ def test_load_camera_calib_homography(tmp_path):
     assert (x, y) == (6.0, 9.0)
 
 
+def test_load_camera_calib_reads_optional_focal_px(tmp_path):
+    """focal_px 是任务 3 的后备尺度来源：有就带上，没有就是 None。"""
+    with_focal = tmp_path / "a.yaml"
+    with_focal.write_text(
+        "image_to_robot: {scale_mm_per_px: 1.5, rot_deg: 180}\nfocal_px: 400.0\n",
+        encoding="utf-8")
+    assert abs(load_camera_calib(str(with_focal)).focal_px - 400.0) < 1e-12
+
+    without = tmp_path / "b.yaml"
+    without.write_text("image_to_robot: {scale_mm_per_px: 1.5}\n", encoding="utf-8")
+    assert load_camera_calib(str(without)).focal_px is None
+
+
+def test_example_calib_file_is_loadable():
+    """仓库里那份示例必须能被读回，否则现场照它起步就启动失败。"""
+    from tests.conftest import repo_path
+    calib = load_camera_calib(repo_path("config", "camera_calib.example.yaml"))
+    assert calib.image_to_robot.scale > 0
+    assert calib.focal_px is not None and calib.focal_px > 0
+
+
 def test_load_camera_calib_rejects_missing_and_bad_shape(tmp_path):
     empty = tmp_path / "empty.yaml"
     empty.write_text("foo: 1\n", encoding="utf-8")

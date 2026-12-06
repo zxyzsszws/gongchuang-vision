@@ -16,7 +16,7 @@ import struct
 import pytest
 import yaml
 
-from src.algorithms.arm import GRADE_GOOD
+from src.algorithms.arm import GRADE_GOOD, GRADE_MID
 from src.core.fsm import MatchFSM
 from src.core.protocol import (CMD_REQUEST, CMD_RESULT, ST_BAD_REQUEST,
                               ST_NOT_READY, ST_OK, ST_UNSOLVABLE, TASK_ALIGN,
@@ -273,7 +273,7 @@ def test_align_with_ring_at_the_optical_centre_needs_no_motion():
     """主圆正落在光轴上时 d 与 α 都应当是 0。"""
     link = FakeLink()
     fsm = _fsm(link, SimScene(ring_body=(0.0, 0.0), jitter_mm=0.0))
-    link.push(_req(TASK_ALIGN, seq=9, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, seq=9, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     echo, task, status, body = _parse(link.last())
@@ -287,7 +287,7 @@ def test_align_solves_the_offset_direction():
     link = FakeLink()
     scene = SimScene(ring_body=(120.0, 80.0), jitter_mm=0.0)
     fsm = _fsm(link, scene)
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     d_mm, alpha01 = struct.unpack("<hh", _parse(link.last())[3])
@@ -310,7 +310,7 @@ def test_align_end_to_end_matches_the_arm_geometry():
                      ring_radius_px=60.0)
     fsm = _fsm(link, scene)
     fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     d_mm, alpha01 = struct.unpack("<hh", _parse(link.last())[3])
@@ -330,7 +330,7 @@ def test_align_uses_ring_outer_diameter_for_the_scale():
                      ring_radius_px=30.0)
     fsm = _fsm(link, scene)
     fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     d_mm, _alpha = struct.unpack("<hh", _parse(link.last())[3])
@@ -341,27 +341,77 @@ def test_align_uses_ring_outer_diameter_for_the_scale():
     assert entry[4] == GRADE_GOOD, "外圈实测成功时质量档应为 GOOD"
 
 
-def test_align_falls_back_to_calibrated_scale():
-    """外圈太小量不出尺度时退回标定值，并且把质量档降一级。"""
+def test_align_falls_back_to_height_based_scale():
+    """外圈太小量不出尺度时，用请求里的相机高度按 h / focal_px 现算。
+
+    SimScene 的 focal_px = 600mm / 1.0mm/px = 600px。请求报 h=600mm，所以
+    算出的尺度正好是 1.0mm/px，与画面渲染一致——d 应当和用外圈实测时一样。
+    """
     link = FakeLink()
     scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
                      ring_radius_px=1.0)     # 半径 1px，低于门限
     fsm = _fsm(link, scene)
     fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     status = _parse(link.last())[2]
     assert status == ST_OK, "量不到外圈不等于测不到主圆"
+    d_mm, _alpha = struct.unpack("<hh", _parse(link.last())[3])
+    assert abs(d_mm - 50.0) < 2.0, f"d={d_mm}，高度换算的尺度不对"
     entry = [e for e in fsm.log_events if e[0] == "ALIGN"][0]
-    assert entry[4] != GRADE_GOOD, "尺度是估的，质量档必须降级"
+    assert entry[4] == GRADE_MID, "尺度来自高度换算，质量档应为 MID"
+
+
+def test_align_scale_follows_the_reported_height():
+    """相机升高一倍，同样的像素偏移对应的毫米数也翻倍——尺度不能是常数。
+
+    主圆在画面里固定偏 50px。h=600mm 时 focal_px=600 → 1.0mm/px → 50mm；
+    h=1200mm 时 → 2.0mm/px → 100mm。若代码用标定时的固定值，两次结果会一样，
+    那正是「升降一动就系统性偏」的现场故障。
+    """
+    def solve_at(height_mm):
+        link = FakeLink()
+        scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
+                         ring_radius_px=1.0, camera_height_mm=600.0)
+        fsm = _fsm(link, scene)
+        fsm.cfg["target"]["ring_outer_mm"] = 120.0
+        # 画面按 1.0mm/px 渲染：50mm 的偏移就是 50px，与高度无关。
+        link.push(_req(TASK_ALIGN,
+                       payload=struct.pack("<HHH", 600, 0, height_mm)))
+        fsm.step(0.0)
+        d_mm, _ = struct.unpack("<hh", _parse(link.last())[3])
+        return d_mm
+
+    near = solve_at(600)
+    far = solve_at(1200)
+    assert abs(near - 50.0) < 2.0, f"h=600 时 d={near}"
+    assert abs(far - 100.0) < 3.0, f"h=1200 时 d={far}，高度没进尺度换算"
+    assert far > near * 1.5, "高度翻倍时尺度必须跟着变"
+
+
+def test_align_with_zero_height_and_no_ring_radius_reports_not_ready():
+    """外圈量不到、高度又填 0：没有任何依据换算，必须回 ST_NOT_READY。
+
+    绝不能退回标定时的固定 scale_mm_per_px——那个值只在标定高度上成立。
+    """
+    link = FakeLink()
+    scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
+                     ring_radius_px=1.0)
+    fsm = _fsm(link, scene)
+    fsm.cfg["target"]["ring_outer_mm"] = 120.0
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 0)))
+    fsm.step(0.0)
+
+    status = _parse(link.last())[2]
+    assert status == ST_NOT_READY, "没有高度也没有外圈时不能给出 d"
 
 
 def test_align_without_a_ring_reports_not_ready():
     """画面里没有主圆时必须明确报「没准备好」，不能拿 (0,0) 当答案。"""
     link = FakeLink()
     fsm = _fsm(link, SimScene(ring_body=None))
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     echo, task, status, body = _parse(link.last())
@@ -392,7 +442,7 @@ def test_align_without_scale_reports_not_ready():
     }
     fsm = MatchFSM(_cfg(), link, perceive)
     fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
 
     echo, task, status, body = _parse(link.last())
@@ -406,7 +456,7 @@ def test_align_out_of_reach_reports_unsolvable():
     """横向超出臂长：明确报无解，让电控自己决定挪车。"""
     link = FakeLink()
     fsm = _fsm(link, SimScene(ring_body=(0.0, 900.0), jitter_mm=0.0))
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.0)
     assert _parse(link.last())[2] == ST_UNSOLVABLE
 
@@ -426,7 +476,7 @@ def test_unknown_task_code_is_a_bad_request():
 def test_wrong_payload_length_is_a_bad_request():
     link = FakeLink()
     fsm = _fsm(link)
-    link.push(Frame(1, CMD_REQUEST, bytes((TASK_ALIGN, 1, 2))))   # 应为 5 字节
+    link.push(Frame(1, CMD_REQUEST, bytes((TASK_ALIGN, 1, 2))))   # 应为 7 字节
     fsm.step(0.0)
     assert _parse(link.last())[2] == ST_BAD_REQUEST
 
@@ -544,7 +594,7 @@ def test_same_seq_with_different_content_is_a_new_request():
     link.push(_req(TASK_SCAN, seq=5))
     fsm.step(0.0)
 
-    link.push(_req(TASK_ALIGN, seq=5, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, seq=5, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.1)
     assert _parse(link.last())[1] == TASK_ALIGN, "不同任务不能被当成重发"
 
@@ -584,7 +634,7 @@ def test_every_result_length_matches_the_contract():
     fsm = _fsm(link, SimScene(qr_at_frame=1, ring_body=(0.0, 0.0)))
     link.push(_req(TASK_SCAN, seq=1))
     fsm.step(0.0)
-    link.push(_req(TASK_ALIGN, seq=2, payload=struct.pack("<HH", 600, 0)))
+    link.push(_req(TASK_ALIGN, seq=2, payload=struct.pack("<HHH", 600, 0, 600)))
     fsm.step(0.1)
 
     seen = {}

@@ -109,9 +109,16 @@ def fit_homography(src, dst) -> Homography:
 
 @dataclass(frozen=True)
 class CameraCalib:
-    """像素 → 车身毫米的外参。"""
+    """像素 → 车身毫米的外参。
+
+    ``focal_px`` 是焦距换算到像素后的值（``focal_mm / pixel_pitch_mm``）。单独存它
+    是因为任务 3 要用 ``mm/px = 相机高度 ÷ focal_px`` 现算尺度——高度会随升降变化，
+    而 ``focal_px`` 只跟镜头与分辨率有关，标定一次就固定。缺省 ``None`` 表示没标过，
+    那种情况下外圈量不到就只能回 ``ST_NOT_READY``。
+    """
 
     image_to_robot: object = Similarity()
+    focal_px: float | None = None
 
 
 def load_camera_calib(path: str) -> CameraCalib:
@@ -121,21 +128,27 @@ def load_camera_calib(path: str) -> CameraCalib:
         image_to_robot: {scale_mm_per_px: 1.2, rot_deg: 180.0, tx_mm: -320, ty_mm: -240}
         homography: [[...], [...], [...]]      # 四点标定，3×3
 
+    可选项 ``focal_px`` 与上面任一形式并存，任务 3 在量不到主圆外圈时用它按相机
+    高度换算尺度。没有它不影响任务 1、2，只让任务 3 少一条后备路径。
+
     车身坐标系（电机坐标系）原点若要在将来用到，必须取**臂转轴（车身右侧边中点）
-    在地面的投影**——任务码 3 的 d 与 α 都从这个原点量起。V2.2.0 只用 `scale_mm_per_px`，
-    平移与旋转目前不参与计算，但写错会在将来引入一个常数偏置而不报错，所以按正确定义填。
+    在地面的投影**——任务码 3 的 d 与 α 都从这个原点量起。V2.2.0 只用 `scale_mm_per_px`
+    （任务 2）与 `focal_px`（任务 3 的兜底），平移与旋转目前不参与计算，但写错会在
+    将来引入一个常数偏置而不报错，所以按正确定义填。
     """
     with open(path, "r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
+    focal = raw.get("focal_px")
+    focal_px = float(focal) if focal is not None else None
     if "homography" in raw:
         h = np.asarray(raw["homography"], float)
         if h.shape != (3, 3):
             raise ValueError(f"{path}: homography must be 3x3, got {h.shape}")
-        return CameraCalib(Homography(h))
+        return CameraCalib(Homography(h), focal_px)
     if "image_to_robot" not in raw:
         raise ValueError(f"{path}: need either 'image_to_robot' or 'homography'")
     t = raw["image_to_robot"]
     return CameraCalib(Similarity(float(t.get("scale_mm_per_px", 1.0)),
                                   float(t.get("rot_deg", 0.0)),
                                   float(t.get("tx_mm", 0.0)),
-                                  float(t.get("ty_mm", 0.0))))
+                                  float(t.get("ty_mm", 0.0))), focal_px)

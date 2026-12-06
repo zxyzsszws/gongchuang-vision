@@ -231,7 +231,7 @@
         <tr><td>结果</td><td>1 扫码</td><td class="n">19</td><td class="n">28</td></tr>
         <tr><td>请求</td><td>2 转盘</td><td class="n">1</td><td class="n">10</td></tr>
         <tr><td>结果</td><td>2 转盘</td><td class="n">4</td><td class="n">13</td></tr>
-        <tr><td>请求</td><td>3 对准</td><td class="n">5</td><td class="n">14</td></tr>
+        <tr><td>请求</td><td>3 对准</td><td class="n">7</td><td class="n">16</td></tr>
         <tr><td>结果</td><td>3 对准</td><td class="n">7</td><td class="n">16</td></tr>
       </tbody>
     </table>
@@ -318,8 +318,9 @@ const resScan      = (seq, echo, plan, st) => ({seq, cmd: CMD_RESULT,
 const reqTurntable = (seq) => ({seq, cmd: CMD_REQUEST,  data: [TASK_TURNTABLE]});
 const resTurntable = (seq, echo, st, color) => ({seq, cmd: CMD_RESULT,
                        data: [echo, TASK_TURNTABLE, st, st === 0 ? color : 0]});
-const reqAlign     = (seq, l, a01) => ({seq, cmd: CMD_REQUEST,
-                       data: [TASK_ALIGN, l & 0xFF, (l >> 8) & 0xFF, a01 & 0xFF, (a01 >> 8) & 0xFF]});
+const reqAlign     = (seq, l, a01, h) => ({seq, cmd: CMD_REQUEST,
+                       data: [TASK_ALIGN, l & 0xFF, (l >> 8) & 0xFF, a01 & 0xFF, (a01 >> 8) & 0xFF,
+                              h & 0xFF, (h >> 8) & 0xFF]});
 const resAlign     = (seq, echo, d, a01) => ({seq, cmd: CMD_RESULT,
                        data: [echo, TASK_ALIGN, 0, d & 0xFF, (d >> 8) & 0xFF,
                               a01 & 0xFF, (a01 >> 8) & 0xFF]});
@@ -327,6 +328,7 @@ const resAlign     = (seq, echo, d, a01) => ({seq, cmd: CMD_RESULT,
 // ============================================================ 场景
 const L = 600;          // 臂水平伸出长度 mm
 const A_CUR = 0;        // 电控报来的臂 yaw（0.1° 单位），0 = 正对车头
+const H_CUR = 600;      // 电控报来的相机离地高度 mm（随升降变化，视觉按它换算尺度）
 const D_OUT = 125;      // 解出的车位移 mm
 const A_OUT = 70;       // 解出的目标 yaw（0.1° 单位），70 = 7.0°
 
@@ -350,7 +352,7 @@ const SCENES = {
       S('note',  {text: '转盘停住，0 号工位正对取料点，颜色编号 4。判据是<b>相对计时起点的累计位移</b>持续小于门限——不能看相邻两帧的位移，转盘转着时 20ms 也只走 3mm，那样会被判成停稳。'}),
       S('frame', {dir: 'up', f: resTurntable(10, 9, 0, 4), what: '结果 · 任务码 2 · ST_OK · 颜色 4', ok: true}),
       S('note',  {text: '电控到放置点，把臂伸到主圆附近，发请求：任务码 3，载荷里带<b>臂的水平伸出长度 l 与当前 yaw α</b>。'}),
-      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR), what: '请求 · 任务码 3 · l=600mm · α=0.0°'}),
+      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR, H_CUR), what: '请求 · 任务码 3 · l=600mm · α=0.0° · h=600mm'}),
       S('note',  {text: '视觉量画面里的主圆，把像素偏移换成毫米，再<b>补上相机自身在电机坐标系里的位置</b>，解出「车该挪多少、臂该转多少」。'}),
       S('frame', {dir: 'up', f: resAlign(12, 11, D_OUT, A_OUT), what: '结果 · 任务码 3 · ST_OK · d=125mm · α=7.0°', ok: true}),
       S('note',  {text: '电控按 <code>echo_seq</code> 去重后执行：<b>先挪车 d，再转臂到 α</b>。一次往返结束，视觉继续待命，不需要任何 done。'})
@@ -392,9 +394,9 @@ const SCENES = {
     desc: '载荷 5 字节（任务码 + l + α），结果 7 字节（3 + d + α）。没有 done，电控执行完不用回任何东西。',
     steps: [
       S('note',  {text: '电控把臂伸到主圆附近，发请求：任务码 3、l = 600mm、α<sub>当前</sub> = 0.0°。'}),
-      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR), what: '请求 · 任务码 3 · l=600mm · α=0.0°'}),
+      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR, H_CUR), what: '请求 · 任务码 3 · l=600mm · α=0.0° · h=600mm'}),
       S('wait',  {text: '取一帧，检出主圆，量外圈像素直径'}),
-      S('note',  {text: '尺度不用电控上报：<code>mm/px = 外圈直径 ÷ 像素直径</code>。这里外圈直径 120mm、像素直径 120px，所以 1.0mm/px。量不到外圈时退回相机外参的标定值。'}),
+      S('note',  {text: '尺度有两种来源，优先用不依赖高度的那一种：<code>mm/px = 外圈直径 ÷ 像素直径</code>。这里外圈直径 120mm、像素直径 120px，所以 1.0mm/px。量不到外圈时才用请求里的高度换算：<code>mm/px = h ÷ focal_px</code>——高度一变尺度自动跟着变，不会用标定时的旧值。'}),
       S('note',  {text: '解算（<b>必须补上相机位置</b>）：<br><code>相机位置 = (l·cos α, l·sin α) = (600, 0)</code><br><code>主圆位置 = 相机位置 + R(α)·(像素偏移换毫米) = (720.5, 73.1)</code><br><code>α = asin(73.1 / 600) = 7.0°</code>　<code>d = 720.5 − 600·cos 7° = 125.0mm</code>'}),
       S('frame', {dir: 'up', f: resAlign(12, 11, D_OUT, A_OUT), what: '结果 · 任务码 3 · ST_OK · d=125mm · α=7.0°', ok: true}),
       S('note',  {text: '漏掉相机位置那一项是这一层最容易犯的错：结果会稳定地少一整条臂长，看起来「有输出」，实际永远差那么远。'}),
@@ -409,12 +411,12 @@ const SCENES = {
     desc: '整条链路只有一个重试者。结果帧丢了，电控重发原请求，视觉原样再发一遍。',
     steps: [
       S('note',  {text: '电控发请求（任务码 3）。'}),
-      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR), what: '请求 · 任务码 3 · l=600mm · α=0.0°'}),
+      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR, H_CUR), what: '请求 · 任务码 3 · l=600mm · α=0.0° · h=600mm'}),
       S('note',  {text: '视觉解算完成，发出结果帧……'}),
       S('frame', {dir: 'up', f: resAlign(12, 11, D_OUT, A_OUT), what: '结果 · 任务码 3 · ST_OK', lost: true, tag: 'lost', tagText: '丢了'}),
       S('note',  {text: '这一帧在半路丢了（或者 CRC16 没过被电控丢掉）。电控等不到结果，<b>不知道</b>是丢了还是视觉没收到——所以它只能重发。'}),
       S('note',  {text: '电控重发<b>原请求</b>：<code>seq</code> 与内容逐字节不变。<b>视觉不参与重试</b>，它只是应答方，发完就没事了。'}),
-      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR), what: '请求 · 任务码 3（重发）', tag: 're', tagText: 'seq 不变'}),
+      S('frame', {dir: 'down', f: reqAlign(11, L, A_CUR, H_CUR), what: '请求 · 任务码 3（重发）', tag: 're', tagText: 'seq 不变'}),
       S('note',  {text: '视觉认出这是同一个请求（<code>seq</code>、任务码、载荷全同），把上次的答案<b>原样再发一遍</b>——不重新测量，也不重新解算。'}),
       S('frame', {dir: 'up', f: resAlign(13, 11, D_OUT, A_OUT), what: '结果 · 任务码 3 · data 逐字节相同', tag: 're', tagText: '帧 seq 换新', ok: true}),
       S('note',  {text: '注意两个 seq 是不同的东西：<b>帧自己的 seq</b> 每次都换新的（视觉自己递增），<b>echo_seq</b> 原样带回请求的那个。电控按 <code>echo_seq</code> 去重。'}),

@@ -41,13 +41,19 @@ V2.2.0 里视觉不再解车身位姿。电控把臂伸到放置点附近之后�
 正的 d 表示沿车头方向前进，负的表示后退。视觉每次都从零算，不做跨帧累积；
 电控执行完一次动作后，下一轮重新给 l 与 α 即可。
 
-## 尺度从哪来（不需要电控上报相机高度）
+## 尺度从哪来（高度会变，所以尺度不能是常数）
 
 `l` 与 `α` 只能定出相机相对转轴在哪、朝哪，还差一项像素到毫米的换算比例。
-这一项视觉自己量：主圆的外圈直径是固定值，量出它在画面里的像素直径，
-`mm/px = 外圈直径 ÷ 像素直径`（``mm_per_px_from_ring``）。画面里量不到主圆外圈
-（例如它被裁掉一半）时退回标定时的固定 ``scale_mm_per_px``，此时状态字节仍报成功，
-但质量档降一级——尺度是估的，不假装精确。
+这一项有两条来源，**优先用前一条**：
+
+1. 主圆外圈实测：外圈直径是固定值，量出它在画面里的像素直径，
+   `mm/px = 外圈直径 ÷ 像素直径`（``mm_per_px_from_ring``）。尺度与被测物同在一张
+   画面里，不受相机高度影响。
+2. 电控报来的相机高度 h：小孔成像给出 `mm/px = h / focal_px`
+   （``mm_per_px_from_height``）。外圈被裁掉一半或像素半径不足 2px 时走这条，
+   质量档降一级——它依赖光轴垂直、畸变小、h 准确。
+
+为什么必须报 h：尺度与高度成正比，升降一动，标定时那一个固定值就不再成立。
 """
 import math
 from dataclasses import dataclass
@@ -57,7 +63,7 @@ from ..core.protocol import ST_NOT_READY, ST_OK, ST_UNSOLVABLE
 # 质量档 0~3，放在 status 之外的字段里（V2.2.0 的 status 只表示结果类别）。
 GRADE_BAD, GRADE_MID, GRADE_GOOD, GRADE_BEST = 0, 1, 2, 3
 
-# 外圈像素半径的下限：低于 2px 时相对误差被放大到不可接受，宁可退回标定值。
+# 外圈像素半径的下限：低于 2px 时相对误差被放大到不可接受，宁可退回高度换算。
 MIN_RING_RADIUS_PX = 2.0
 
 
@@ -66,8 +72,9 @@ class ArmState:
     """电控报来的臂状态（请求载荷的 l 与 α）。
 
     ``l`` 是臂的水平伸出长度、``alpha_deg`` 是臂当前 yaw。相机装在臂末端且正对
-    地面，这两项给出转轴到相机的平移与旋转；像素到毫米的尺度由视觉用主圆的外圈
-    直径自行量出（见 ``mm_per_px_from_ring``），不需要电控上报相机高度。
+    地面，这两项给出转轴到相机的平移与旋转。尺度不在这个结构里：任务 3 优先用
+    主圆外圈实测（``mm_per_px_from_ring``），量不到时用请求里另带的相机高度 h
+    按 ``mm_per_px_from_height`` 现算。
     """
 
     l_mm: float
@@ -130,9 +137,8 @@ def mm_per_px_from_ring(ring_radius_px, ring_outer_mm):
     外圈直径是固定值（赛前量一次写进配置），所以「它在画面里有多大」就直接给出
     像素到毫米的换算比例：``mm/px = 外圈直径 ÷ 像素直径``。
 
-    比让电控上报相机高度可靠：高度算尺度的前提是光轴严格垂直地面、镜头无畸变、
-    高度值准确，三项任一不成立都会系统性偏；而用圆自己量，尺度与被测物在同一张
-    画面里，倾斜与畸变的影响大部分相消。
+    这是任务 3 的**首选**尺度来源：尺度与被测物在同一张画面里，倾斜与畸变的影响
+    大部分相消，也不受相机高度变化影响。只有外圈量不到时才退回 ``mm_per_px_from_height``。
 
     ``ring_radius_px`` 是检出到的**最外圈**半径（像素）。半径太小时相对误差会被
     放大，这种情况抛 ValueError 而不是返回一个虚高的精度。
@@ -144,6 +150,33 @@ def mm_per_px_from_ring(ring_radius_px, ring_outer_mm):
     if outer_mm <= 0.0:
         raise ValueError(f"外圈实际直径必须为正，收到 {outer_mm}")
     return outer_mm / (2.0 * r_px)
+
+
+def mm_per_px_from_height(camera_height_mm, focal_px):
+    """由相机离地高度与焦距（像素）算尺度 mm/px。
+
+    小孔成像：地面上相距 ``mm/px`` 的两个点，在像面上的距离是
+    ``focal_px · mm_per_px / h``；令它等于 1 像素，就有
+
+        mm/px = h / focal_px
+
+    所以**尺度与高度成正比**：升降一动，同一个 ``scale_mm_per_px`` 就不再成立。
+    电控在请求里报当前高度 h，视觉用固定的 ``focal_px``（标定一次得到，只跟镜头
+    与分辨率有关）现算，才能跟上高度变化。
+
+    这是任务 3 在外圈量不到时的后备来源。它比外圈实测脆弱：要求光轴基本垂直地面、
+    镜头畸变可忽略、h 与 focal_px 都准确，任一不成立都会系统性地偏；所以用它时
+    质量档降一级。
+
+    参数非法时抛 ValueError，让调用方回 ``ST_NOT_READY``，不要拿一个错的尺度硬算。
+    """
+    h = float(camera_height_mm)
+    f = float(focal_px)
+    if h <= 0.0:
+        raise ValueError(f"相机离地高度必须为正，收到 {h}")
+    if f <= 0.0:
+        raise ValueError(f"焦距（像素）必须为正，收到 {f}")
+    return h / f
 
 
 def scale_offset(offset_px, mm_per_px):

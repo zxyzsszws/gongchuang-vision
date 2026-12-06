@@ -44,7 +44,12 @@ FRAME_W, FRAME_H = 640, 480
 
 
 class SimScene:
-    """合成感知：``qr`` / ``turntable`` / ``ring`` 三个可调用键。"""
+    """合成感知：``qr`` / ``turntable`` / ``ring`` 三个可调用键。
+
+    ``focal_px`` 与 ``mm_per_px`` 必须自洽：合成画面按 ``mm_per_px`` 渲染，
+    而视觉在量不到外圈时用 ``高度 / focal_px`` 换算。默认高度 600mm 时两者相等，
+    于是「电控照 d 挪一次就到位」在两条尺度路径上都成立。
+    """
 
     KEYS = ("qr", "turntable", "ring")
 
@@ -52,7 +57,7 @@ class SimScene:
                  station_colors=(4, 5, 2), omega01=600, angle01=0,
                  station_radius_mm=150.0, stop_after_s=None, stop_angle01=0,
                  ring_body=(120.0, 80.0), ring_radius_px=60.0,
-                 ring_rings=4, mm_per_px=1.0):
+                 ring_rings=4, mm_per_px=1.0, camera_height_mm=600.0):
         self._qr_at = qr_at_frame
         self._sigma = jitter_mm
         self._rng = random.Random(seed)
@@ -73,6 +78,9 @@ class SimScene:
         self.ring_radius_px = float(ring_radius_px)
         self.ring_rings = int(ring_rings)
         self.mm_per_px = float(mm_per_px)
+        # 焦距与渲染尺度自洽：mm/px = 高度 / focal_px，所以 focal_px = 高度 / mm/px。
+        self.camera_height_mm = float(camera_height_mm)
+        self.focal_px = self.camera_height_mm / self.mm_per_px
         self.now = 0.0
         self.frame_size = lambda: (FRAME_W, FRAME_H)
 

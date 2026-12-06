@@ -80,8 +80,9 @@ color:
     6: [[78,120,80],[99,255,255]]
 
 # 相机外参（像素 → 车身毫米）。live/replay 建议提供：
-#   对准主圆要用它把像素偏移换成毫米（有主圆外圈实测时以实测为准）；
-#   转盘取料没有已知尺寸物，只能用它。
+#   任务 2（转盘颜色）用它把色块像素换成毫米——转盘上没有已知尺寸物，尺度只能来自这里；
+#   任务 3（对准主圆）优先用主圆外圈实测，外圈量不到时用请求里的相机高度按
+#   h / focal_px 现算，所以外参里的 focal_px 要标出来。
 # 生成：python tools/calibrate_camera.py --pair px_x,px_y,mm_x,mm_y --out config/camera_calib.yaml
 camera_calib_file: config/camera_calib.example.yaml
 log_dir: logs

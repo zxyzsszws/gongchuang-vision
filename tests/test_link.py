@@ -57,12 +57,13 @@ def test_result_sent_by_vision_is_recorded():
 
 
 def test_request_bytes_start_with_task_code():
-    m = MockMcu(arm_l_mm=580.0, arm_alpha_deg=27.5)
+    m = MockMcu(arm_l_mm=580.0, arm_alpha_deg=27.5, camera_height_mm=650.0)
     m.request_align(now=0.0)
     f = _drain(m)[0]
     assert f.data[0] == TASK_ALIGN
-    l_mm, alpha01 = struct.unpack("<HH", f.data[1:])
+    l_mm, alpha01, height_mm = struct.unpack("<HHH", f.data[1:])
     assert (l_mm, alpha01) == (580, 275), "α 以 0.1° 传，27.5° → 275"
+    assert height_mm == 650, "相机高度按 mm 原样上报，视觉用它换算尺度"
 
 
 def test_turntable_request_carries_only_the_task_code():

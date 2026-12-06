@@ -171,16 +171,22 @@ def test_task_2_result_carries_only_a_colour(doc_text):
     assert sum(offsets.values()) == P.RES_LEN[P.TASK_TURNTABLE]
 
 
-def test_align_request_carries_l_and_alpha(doc_text):
+def test_align_request_carries_l_alpha_and_height(doc_text):
+    """请求必须带 l、α 与相机高度 h。
+
+    h 不是可选项：尺度与高度成正比，固定 mm/px 只在标定高度上成立。少了它，
+    外圈量不到时视觉只能回 ST_NOT_READY。
+    """
     rows = _table(doc_text, "表 1-10.1 请求（任务码 3）")
     names = [r[2] for r in rows]
     assert any("伸出长度" in n for n in names), "请求里必须有 l"
     assert any("yaw" in n for n in names), "请求里必须有 α"
-    assert not any("高度" in n for n in names), "相机高度已下架"
+    assert any("高度" in n for n in names), "请求里必须有相机高度 h"
     assert sum(int(r[1]) for r in rows) == P.REQ_LEN[P.TASK_ALIGN]
     sec = doc_text.split("表 1-10.1", 1)[1].split("表 1-10.2", 1)[0]
     assert "uint16_t arm_length;" in sec
     assert "int16_t arm_yaw;" in sec
+    assert "uint16_t camera_height;" in sec
 
 
 # ---------- 3. 样例字节 ----------
@@ -442,10 +448,14 @@ def test_doc_does_not_leak_visual_algorithms(doc_text):
 
 
 def test_appendix_three_lists_only_what_the_master_must_know(doc_text):
-    """附录三只留双方要对齐的量，视觉自己测的东西不进这份契约。"""
+    """附录三只留双方要对齐的量，视觉自己测的东西不进这份契约。
+
+    「相机高度」是例外：它由电控上报（任务码 3 的请求字段），属于双方要对齐的量，
+    所以这里禁的是视觉自己测量的那些项，不是「相机」这个词。
+    """
     sec = doc_text.split("附录三：赛前需要确认的量", 1)[1]
     assert "机械臂" in sec
-    for gone in ("主圆", "相机", "物料", "取料点", "转盘", "码垛"):
+    for gone in ("主圆", "物料", "取料点", "转盘", "码垛"):
         assert gone not in sec, f"附录三不该再列视觉侧的测量项：{gone}"
 
 

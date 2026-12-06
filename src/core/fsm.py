@@ -36,8 +36,8 @@ import math
 import struct
 
 from ..algorithms.arm import (GRADE_BAD, GRADE_GOOD, GRADE_MID, AlignSolution,
-                              mm_per_px_from_ring, no_target_solution,
-                              scale_offset, solve_align)
+                              mm_per_px_from_height, mm_per_px_from_ring,
+                              no_target_solution, scale_offset, solve_align)
 from ..algorithms.turntable import make_strategy
 from ..core.protocol import (CMD_REQUEST, CMD_RESULT, REQ_LEN, RES_LEN,
                              ST_BAD_REQUEST, ST_NOT_READY, ST_OK, TASK_ALIGN,
@@ -334,8 +334,12 @@ class MatchFSM:
 
         漏掉相机位置那一项是这一层最容易犯的错：结果会稳定地偏 −l 那么远，
         看起来「有输出」，实际上让车永远差一整条臂长。
+
+        尺度还要用上电控报来的相机高度 h：外圈量得到时以外圈实测为准（更准、与
+        高度无关），量不到时按 ``h / focal_px`` 现算。h 为 0 说明电控没填，此时
+        不能用标定时的固定值顶替——那个值只在标定高度上成立。
         """
-        l_mm, alpha01 = struct.unpack("<HH", msg.payload[:4])
+        l_mm, alpha01, height_mm = struct.unpack("<HHH", msg.payload[:6])
         state_l = float(l_mm)
         # α 用补码传：0.1° 的有符号值（文档附录二第二节）
         state_a = math.radians((alpha01 - 65536 if alpha01 >= 32768 else alpha01) / 10.0)
@@ -347,7 +351,7 @@ class MatchFSM:
             self.log_events.append(("ALIGN_NO_RING", msg.seq, now))
             return self._reply_align(no_target_solution(), msg.seq, now)
 
-        mm_per_px, grade = self._align_scale(obs.radius_px)
+        mm_per_px, grade = self._align_scale(obs.radius_px, height_mm)
         if mm_per_px is None:
             # 外圈量不到、也没有外参：没有任何依据能把像素换成毫米。
             # 拿假设值硬算给出的位置大小全错，电控照着挪只会越挪越偏。
@@ -373,15 +377,15 @@ class MatchFSM:
              sol.status, grade, round(mm_per_px, 4), msg.seq, now))
         return self._reply_align(sol, msg.seq, now)
 
-    def _align_scale(self, radius_px):
-        """尺度与质量档：优先用主圆外圈实测；退回外参标定值；都没有则返回 None。
+    def _align_scale(self, radius_px, height_mm=None):
+        """尺度与质量档：优先主圆外圈实测；退回「高度 ÷ 焦距」；都没有返回 None。
 
         三种情况的区别：
         - 外圈量到了 → 实测尺度，质量档 ``GRADE_GOOD``；
-        - 外圈量不到（被裁掉、半径不足 2px）但有外参 → 用标定尺度，降为 ``GRADE_MID``
-          （尺度是估的，不假装精确）；
+        - 外圈量不到但有相机高度与焦距 → 按 ``h / focal_px`` 现算，降为 ``GRADE_MID``
+          （它依赖光轴垂直、畸变小、h 准确，不假装和外圈实测一样准）；
         - 两者都没有 → 返回 ``None``。此时**没有任何依据**把像素换成毫米，调用方
-          必须回 ``ST_NOT_READY``，绝不能拿 1.0mm/px 这种假设值充数。
+          必须回 ``ST_NOT_READY``，绝不能拿 1.0mm/px 或标定时的固定值充数。
         """
         outer_mm = float((self.cfg.get("target") or {}).get(
             "ring_outer_mm", _DEFAULT_RING_OUTER_MM))
@@ -389,12 +393,18 @@ class MatchFSM:
             return mm_per_px_from_ring(radius_px, outer_mm), GRADE_GOOD
         except (ValueError, TypeError):
             pass
-        k = self._perceive("mm_per_px")
-        if callable(k):
-            k = k()
-        if not isinstance(k, (int, float)) or k <= 0:
-            return None, GRADE_BAD
-        return float(k), GRADE_MID
+
+        # 外圈量不到：用高度换算。焦距是标定出来的常数，只跟镜头与分辨率有关；
+        # 高度每次请求都带，所以升降动过也不会用错尺度。
+        focal_px = self._perceive("focal_px")
+        if callable(focal_px):
+            focal_px = focal_px()
+        if height_mm is not None and isinstance(focal_px, (int, float)):
+            try:
+                return (mm_per_px_from_height(height_mm, focal_px), GRADE_MID)
+            except (ValueError, TypeError):
+                pass
+        return None, GRADE_BAD
 
     def _perceive(self, key):
         """取 perceive 里的一个入口。dict 与对象两种都支持。
