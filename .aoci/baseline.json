@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T14:04:39Z",
-  "updated_at": "2026-12-06T12:28:59Z",
+  "updated_at": "2026-12-08T13:46:42Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -10,10 +10,9 @@
       "normalized_sha256": "21fa16a2122e2b0360b47502c577428b645437e08e9e87ffba661f84853cb476"
     },
     ".gitignore": {
-      "role": "index",
-      "sha256": "92da67207ac99bd73e823734be73879012e7720858b6a7823bcaf12794f11eee",
-      "size": 182,
-      "normalized_sha256": "92da67207ac99bd73e823734be73879012e7720858b6a7823bcaf12794f11eee"
+      "sha256": "6632711baa0393e85a8e5b82b8dbd0d6a47550c4b61f6d33ceffec74285a4997",
+      "size": 281,
+      "normalized_sha256": "6632711baa0393e85a8e5b82b8dbd0d6a47550c4b61f6d33ceffec74285a4997"
     },
     "AGENTS.md": {
       "role": "index",
@@ -122,6 +121,11 @@
       "sha256": "8dfc2b7678682afcc68d0663ae870831fd7e6e4f4785b54fd217484d2276c547",
       "size": 40743,
       "normalized_sha256": "6cdbbe87dc306911169b1bdc8b3f3aaa36d496c1183e41d545c19a5f7b64b38a"
+    },
+    "opencode.json": {
+      "sha256": "462b7eb6bc54f3352838d44a4e57ab5f03c1eea616c4430ba4bf037eddc939b2",
+      "size": 283,
+      "normalized_sha256": "462b7eb6bc54f3352838d44a4e57ab5f03c1eea616c4430ba4bf037eddc939b2"
     },
     "pytest.ini": {
       "role": "index",
