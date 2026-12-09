@@ -28,7 +28,7 @@
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-全部 302 项测试**无需任何硬件**。覆盖范围：
+全部 325 项测试**无需任何硬件**。覆盖范围：
 
 - 协议层：帧编解码往返、粘包/断包/坏校验、CRC 与数据手册对齐；
 - 文档对账：`docs/protocol-v2.2.0.md` 的表 1-4~1-12、任务长度、字节级样例必须与实现逐项一致；
@@ -37,7 +37,8 @@
 - 任务计划：二维码四组数字的分组规则、按颜色配对算第二批暂存区靶号；
 - 端到端：MockMcu 按真实电控的方式问话（等不到结果就重发原帧）→ 视觉逐条作答；
 - live 链路：合成图像 → 检出主圆/色块 → 外参换算 → 结果；
-- 调试叠加图：画图不改原帧、面板文字全 ASCII、滑条写回同一份 dict、无显示器时降级、开着窗口不改变运行结果。
+- 调试叠加图：画图不改原帧、面板文字全 ASCII、滑条写回同一份 dict、无显示器时降级、开着窗口不改变运行结果；
+- 自驱调试：请求长度与协议一致、收到结果前不发第二条、每条换新 seq（不命中去重）、任务 3 带 l/α/h、三条任务各自反复跑通。
 
 `pytest.ini` 已设 `pythonpath=.`，在仓库根目录运行即可。
 
@@ -58,6 +59,38 @@ python -m src.main --config config/default.yaml --mode sim|replay|live [--max-se
 | `live` | SerialLink 真实串口 | USBCamera（`camera.main_index` 主圆 + `camera.qr_index` 扫码） | 相机 + 串口 + **已标定相机外参** | 赛场实机运行与参数现调 |
 
 视觉单元是应答方，不判断比赛何时结束，因此没有「完成」这个终态。退出码只区分「运行到时限」与「进入安全停止」。
+
+### 自驱调试（单独调某一个功能）
+
+平时视觉是按需应答的：电控不问，它一句话都不说。现场想单独看扫码准不准、转盘取料点判定稳不稳、对准主圆解得对不对，就得等电控把车开到位再问一次；电控没接上时更是一片安静。加 `--debug-task` 之后，视觉**自己反复发这一条请求**，一直重复到按 `Ctrl-C` 或到 `--max-seconds`：
+
+```bash
+# 只反复扫码
+python -m src.main --mode live --debug-task scan
+
+# 只反复问转盘取料点的颜色
+python -m src.main --mode live --debug-task turntable
+
+# 只反复对准主圆；臂状态与相机高度在这里给（电控不在，没人报）
+python -m src.main --mode live --debug-task align \
+    --align-l 600 --align-alpha 0 --align-height 600
+```
+
+| 参数 | 含义 |
+|---|---|
+| `--debug-task scan\|turntable\|align` | 选一条任务反复执行；不带这个参数就是正常模式 |
+| `--repeat-interval <秒>` | 收到结果后隔多久再发下一条（缺省读 `debug_task.repeat_interval_s`，再缺省 1.0） |
+| `--align-l` / `--align-alpha` / `--align-height` | 任务 3 请求里要带的臂伸出长度、臂 yaw、相机离地高度 |
+
+每收到一条结果就在终端打印一行中文摘要，例如 `#3 对准主圆 → 成功 d=125mm α=7.7°`、`#2 转盘取料点 → 成功 颜色=4 绿`、失败时写明是「没找到主圆」还是「没读到码」。可以和 `--debug` 叠加图一起用——边反复跑边看画面，是现场调参最快的姿势。
+
+三点实现上的约束：
+
+- **不打开串口**。现场调试常常根本没接电控，打开串口只会直接报错。结果只在终端打印，不往串口发一个字节。
+- **每条请求都换新的 seq**。seq 不变就会命中状态机的去重键，变成「原样重发上次结果」——看着在跑，其实一直没重新测。
+- **收到结果之前不发第二条**。同一时刻只有一条在处理，否则会顶掉还在等的作业（比如把转盘停稳判定重新计时）。任务 3 的相机高度要填**当前真实高度**：量不到主圆外圈时视觉靠它按 `h ÷ focal_px` 换算尺度，填错 `d` 会整体按比例偏，而且不报错。
+
+`--mode sim` 下也能用（没有相机，走合成感知），不用硬件就能验证这条链路本身。
 
 ### 实时叠加图（调参数用）
 
@@ -178,6 +211,7 @@ V2.2.0 取消位姿纠正。放置原料时视觉只量画面中心附近**那�
 | `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180）——**现场光照下必调** |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl` |
 | `debug_view` | 实时叠加图：`enabled` 是否打开（默认关，命令行 `--debug`/`--no-debug` 可临时覆盖）、`interval_ms` 刷新间隔、`trackbars` 是否开滑条窗口、`scale` 显示缩放 |
+| `debug_task` | 自驱调试（`--debug-task`）的缺省值：`repeat_interval_s` 两轮之间隔几秒、`align_l_mm`/`align_alpha_deg` 任务 3 请求里的臂状态、`camera_height_mm` 相机离地高度。命令行同名参数优先 |
 | `replay_path` / `sim_images` | replay 的视频/图片目录；sim 的循环图片源 |
 
 ## 6. 赛前现场标定 Checklist
@@ -203,8 +237,8 @@ V2.2.0 取消位姿纠正。放置原料时视觉只量画面中心附近**那�
    ```
 
    两者的 `mm_x, mm_y` 都是**电机坐标系里的位置**（x 沿车头、y 朝车身外，mm）。注意 `calibrate_measure.py` 只覆盖 `scale_mm_per_px` 与 `focal_px`，文件里原有的 `rot_deg`/`tx_mm`/`ty_mm` 会保留下来。工具打印每点残差，**>10mm 说明点配对错了或单位不是 mm**，别急着上车。标完把 `camera_calib_file` 指向这个文件——任务 2（转盘颜色）没有外参就永远答不出来，而程序不会因为缺外参而拒绝启动，现场很难分辨是「没标定」还是「没看到东西」。
-6. **现调检出参数**：加 `--debug` 开着叠加图调，比只看日志快得多——拖滑条改 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大），画面上会立刻显示哪个圆被选成主圆、圈数差多少。**调好要把数值抄回 `config/default.yaml`**，滑条不会落盘。
-7. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；`--debug` 下滑条改 `color.min_area`，画面上会立刻多出/少掉色块圈，左上角面板给出最近色块的半径与到取料点的距离。
+6. **现调检出参数**：加 `--debug` 开着叠加图调，比只看日志快得多——拖滑条改 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大），画面上会立刻显示哪个圆被选成主圆、圈数差多少。**调好要把数值抄回 `config/default.yaml`**，滑条不会落盘。想不用等电控就反复看某一条任务，配上 `--debug-task align`（或 `scan` / `turntable`），它会自己一轮一轮地跑并在终端打印结果。
+7. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；`--debug` 下滑条改 `color.min_area`，画面上会立刻多出/少掉色块圈，左上角面板给出最近色块的半径与到取料点的距离。用 `--debug-task turntable` 可以把转盘判定单独拎出来反复跑，看它到底判成什么颜色、几秒判出来。
 8. **扫码相机**：`camera.qr_index` 指向花雀广角相机索引；把 WeChatQRCode 的 4 个模型文件放好，`camera.qr_model_dir` 指向该目录——**留空会退化成 OpenCV 内建缺省模型，远距离小码识读率明显下降**。
 
 ## 7. 赛后日志复盘
@@ -237,9 +271,10 @@ python tools/replay_log.py logs/run_xxx.jsonl
 config/            # default.yaml（全部参数）+ camera_calib*.yaml（相机外参）
 src/algorithms/    # ① 纯函数层：qr_parse/qr_decode/color_detect/ring_detect/turntable/arm/geometry
 src/devices/       # ② 设备层：camera（USB/Video/ImageFolder/多摄）、vision（感知管线）、
-                   #    debugview（实时叠加图，默认关）、sim_scene、link
+                   #    debugview（实时叠加图，默认关）、selfdrive（自驱调试链路）、
+                   #    sim_scene、link
 src/core/          # ③ 调度层：crc、protocol（帧编解码与任务码）、taskplan（二维码语义）、fsm（状态机）
-src/main.py        # ④ 入口：--mode live|replay|sim
+src/main.py        # ④ 入口：--mode live|replay|sim、--debug、--debug-task
 tests/             # pytest：算法单测 + 协议/文档对账 + 端到端（sim 与合成图 live 链路）
 tools/             # calibrate_measure.py 量尺标定（scale + focal_px）、
                    # calibrate_camera.py 成对点外参拟合、replay_log.py 日志复盘
@@ -260,8 +295,9 @@ docs/              # protocol-v2.2.0.md（电控冻结文档；v2.1.0/v2.0.0 保
 - **任务 3 的请求必须带相机高度 h**：尺度与高度成正比，固定 `scale_mm_per_px` 只在标定高度上成立。h 填 0 视同「没量到」，视觉回 `ST_NOT_READY` 而不是拿旧值顶替。任务 2 的请求没有 h 字段，仍用标定时的 `scale_mm_per_px`——**取料时的相机高度必须与标定高度基本一致**，否则那条路的毫米坐标会按比例偏移，且不会报错。
 - **所有真实尺寸尚未实测**：`target.ring_outer_mm`（缺省 120mm）、`turntable.material_radius_mm`（缺省 25mm）、`turntable.pick_point_mm`（缺省画面中心）目前都是占位值。**主圆外圈直径是对准精度的唯一尺度来源**，填错会让 `d` 整体按比例偏；物料半径与取料点直接影响转盘颜色判定。这三项必须在场地实测后替换。
 - **转盘识别未在真实转盘上验证**：链路是通的（色块检出 → 换毫米 → 停稳判定 → 选颜色），但只在合成场景里跑过。真实工况的两个已知风险：物料侧面反光会让 HSV 阈值不稳；转盘停机后可能仍有极慢的爬行，`tol_mm` 与 `hold_s` 需要现场调。
-- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（302 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
+- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（325 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
 - **调试叠加图只在本地验证过**：窗口、滑条、`cv2.waitKey` 都在 Windows 本机跑通，Jetson 上的 OpenCV 构建未必带 GUI 后端——真机打不开窗口时会降级成一行警告，不是崩溃，但也意味着那台机器上没法用滑条现调，只能改 yaml 重启。
+- **自驱调试不接串口、结果只在终端打印**：`--debug-task` 模式下视觉不发任何串口帧，接了电控也收不到结果——它只用于现场调参与验证识别，不是联调手段。要联调就按正常模式跑，让电控真的发请求。
 - **相机读取为同步单线程**：`CameraSource.read()` + 检测在 `fsm.step` 内联执行，未做相机线程→帧队列。慢帧期间取帧间隔会顺延，转盘停稳判定的实际帧率低于 `frame_interval_ms` 的名义值。
 - **结构化 JSONL 日志尚未接线**：`setup_logging()` 已装配 handler，但业务代码仍只往 `log_events` 里记事件，`logs/*.jsonl` 目前是空文件——复盘工具读它只能读到空。
 - **尺度只在主圆外圈可见时是实测值**：外圈被画面裁掉或像素半径不足 2px 时改用请求里的高度按 `h ÷ focal_px` 换算，此时状态仍是 `ST_OK`、质量档降一级；高度没报（填 0）且没有 `focal_px` 时回 `ST_NOT_READY`。电控看不到「外圈实测还是高度换算」这一差别（V2.2.0 的结果体只有 d 与 α），只在日志的 `ALIGN` 事件（第 5 项是质量档）里体现。

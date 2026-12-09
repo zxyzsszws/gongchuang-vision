@@ -105,3 +105,16 @@ debug_view:
   interval_ms: 100
   trackbars: true
   scale: 1.0
+
+# 自驱调试（命令行 --debug-task scan|turntable|align）：视觉自己反复发这一条请求，
+# 不等电控、也不打开串口，一直重复到 Ctrl-C 或 --max-seconds。参数命令行优先。
+#   repeat_interval_s: 收到结果后隔几秒再发下一条（0 = 立刻）
+#   align_l_mm / align_alpha_deg: 任务 3 请求里要带的臂状态（伸出长度、yaw）
+#   camera_height_mm: 任务 3 请求里要带的相机离地高度。**必须填当前真实高度**——
+#                     量不到主圆外圈时视觉靠它按 h / focal_px 换算尺度，
+#                     填错 d 会整体按比例偏，而且不报错
+debug_task:
+  repeat_interval_s: 1.0
+  align_l_mm: 600.0
+  align_alpha_deg: 0.0
+  camera_height_mm: 600.0

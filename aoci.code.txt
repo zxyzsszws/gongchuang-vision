@@ -4,7 +4,7 @@
 .gitattributes[XV5T]: F:强制全仓库按 LF 检出 | R:- | A:- | S:AOCI 的 Baseline 按原始字节比对，所以必须压掉 autocrlf 的 CRLF 改写，否则 Windows 上检出即全树 stale
 .gitignore[XV5T]: F:排除虚拟环境、缓存、日志、测试图片与第三方技能包 | R:- | A:- | S:tests/fixtures/imgs 被整体忽略，测试用的实拍素材不进仓库；.copilot/ 是第三方技能包，不进版本库
 AGENTS.md[SC6S]: F:写给 Agent 的仓库级认知工作流与收尾规则 | R:code:aoci.txt | A:- | S:该文件由 aoci init 写入受管块，块内规则高于历史会话记忆；显式要求零写入时不得为了建认知去动 .aoci
-README.md[SG8M]: F:项目总览：分工、运行模式、通信要点、调试叠加图、配置指南、标定工具用法与已知限制 | R:code:docs/protocol-v2.2.0.md, code:docs/architecture.md | A:- | S:文中真实尺寸是占位值，现场实测前不得据此判断精度；任务 2 的固定尺度要求取料高度与标定高度一致；任务 3 的 h=0 视同没量到
+README.md[SG8M]: F:项目总览：分工、运行模式、通信要点、调试叠加图、自驱调试、配置指南、标定工具用法与已知限制 | R:code:docs/protocol-v2.2.0.md, code:docs/architecture.md | A:- | S:文中真实尺寸是占位值，现场实测前不得据此判断精度；任务 2 的固定尺度要求取料高度与标定高度一致；任务 3 的 h=0 视同没量到；--debug-task 只在终端打印结果，不发串口
 pytest.ini[FQ5T]: F:pytest 配置：测试目录与仓库根加入 import 路径 | R:- | A:- | S:pythonpath 让任意 cwd 下都能 import src；老版本 pytest 不认该选项，tests/conftest.py 另有 sys.path 兜底
 requirements.txt[FV5T]: F:运行与测试依赖清单 | R:- | A:- | S:必须是 opencv-contrib-python 而不是 opencv-python——扫码用的 WeChatQRCode 只在 contrib 版里
 
@@ -27,7 +27,7 @@ geometry.py[KZ7S]: F:像素到毫米的相似变换与单应，外参 yaml 的�
 
 ===D:/edge/projects/club/gongchuang-vision/config/===
 camera_calib.example.yaml[FC5T]: F:相机外参示例值，说明标定命令、坐标系口径与 focal_px 的量法 | R:code:src/algorithms/geometry.py | A:- | S:这是示例而非实测值；带它启动不报错，但任务 2 会按错的尺度给出能过阈值的结果；focal_px 必须与 scale 出自同一高度
-default.yaml[FC9S]: F:全部可调参数：相机、串口、时序、主圆检出、转盘策略、颜色表、外参路径、调试叠加图 | R:code:src/core/fsm.py, code:src/devices/vision.py, code:src/devices/debugview.py | A:- | S:timing 里毫秒与秒两种单位并存按后缀区分，否则 3s 的扫码超时会被当成 3ms 立即失败；turntable.stop_strategy 只能是 motion 或 containment
+default.yaml[FC9S]: F:全部可调参数：相机、串口、时序、主圆检出、转盘策略、颜色表、外参路径、调试叠加图、自驱调试 | R:code:src/core/fsm.py, code:src/devices/vision.py, code:src/devices/debugview.py, code:src/devices/selfdrive.py | A:- | S:timing 里毫秒与秒两种单位并存按后缀区分，否则 3s 的扫码超时会被当成 3ms 立即失败；turntable.stop_strategy 只能是 motion 或 containment；debug_task.camera_height_mm 必须填当前真实高度，填错时任务 3 的尺度按比例偏且不报错
 
 ===D:/edge/projects/club/gongchuang-vision/docs/===
 arm-comm-demo.html[SU4L]: F:V2.1.0 旧命令集的机械臂解算与串口时序演示页 | R:code:docs/protocol-v2.1.0.md | A:- | S:标题与页面顶部都标了已作废；它演示的 0x0006/0x0008 往返在现行协议里已不存在，不可作为联调依据
@@ -48,7 +48,7 @@ camera.md[SO5T]: F:Linux 下相机与串口的稳定设备名做法：v4l2 by-id
 
 ===D:/edge/projects/club/gongchuang-vision/src/===
 config.py[CC5T]: F:读 YAML 配置，并提供按点号取嵌套键的小工具 | R:code:config/default.yaml | A:load_config, cfg_get | S:load_config 不做任何默认值填充与校验，缺键要由调用方自己给缺省；cfg_get 缺键直接抛 KeyError
-main.py[EW8S]: F:装配三种模式（sim/live/replay）并驱动主循环，含调试叠加图的开关 | R:code:src/core/fsm.py, code:src/devices/link.py, code:src/devices/vision.py, code:src/devices/debugview.py | A:run, main, _build_sim, _build_live, _debug_enabled | S:sim 用固定 dt 的虚拟时钟逐步驱动，因此端到端完全可复现；退出码只区分正常到达时限与进入安全停止，因为视觉是不判断比赛何时结束的应答方
+main.py[EW8M]: F:装配三种模式（sim/live/replay）并驱动主循环，含调试叠加图开关与自驱调试 | R:code:src/core/fsm.py, code:src/devices/link.py, code:src/devices/vision.py, code:src/devices/debugview.py, code:src/devices/selfdrive.py | A:run, main, _build_sim, _build_live, _debug_enabled, _selfdrive_link | S:sim 用固定 dt 的虚拟时钟逐步驱动，因此端到端完全可复现；退出码只区分正常到达时限与进入安全停止；自驱调试走 with_link=False 不打开串口，Ctrl-C 属正常退出
 logsetup.py[RO6T]: F:给 root logger 装控制台与 JSONL 双输出，返回本次日志文件路径 | R:code:tools/replay_log.py | A:setup_logging, JsonlFormatter | S:重复调用会先摘掉自己装过的 handler，避免 handler 堆积；判断依据是 handler 上的自定义标记，不得改用「清空 root.handlers」，那会误删调用方自己的 handler
 __init__.py[CG2T]: F:把 src 标记为源码包 | R:- | A:- | S:只有一行注释，但子包用点号路径导入，删掉会让 python -m src.main 直接失效
 
@@ -59,6 +59,7 @@ sim_scene.py[TQ6S]: F:无硬件的合成感知场景，直接合成三条任务�
 vision.py[IH8M]: F:把相机帧包装成 qr/turntable/ring 三个感知入口，并给出 focal_px 与调试用的预览 | R:code:src/algorithms/ring_detect.py, code:src/algorithms/turntable.py, code:src/algorithms/geometry.py, code:src/devices/debugview.py | A:VisionPerceive, ring, turntable, qr, focal_px, preview | S:没有外参时 mm_per_px 与 focal_px 都返回 None 而不是 1.0，调用方据此回没准备好；preview 与三条任务共用检出缓存，只读一帧
 __init__.py[CG2T]: F:把设备层标记为包 | R:- | A:- | S:空包标记；相机与链路实现各自独立成模块，本文件不承担装配职责
 debugview.py[SL8L]: F:实时调试叠加图：把主圆、色块、取料点画回相机画面，并用滑条现调 target/color 参数 | R:code:src/devices/vision.py, code:src/devices/sim_scene.py, code:src/algorithms/ring_detect.py | A:DebugView, draw, hud_lines, apply_params, data_from_perceive, data_from_scene | S:必须画在帧的副本上，画到原帧会让绿圈被下一帧当成真圆检出；滑条要原地改 cfg 里已有的 dict，换新 dict 对正在跑的检测无效；标签要避开参数面板，否则被面板盖住
+selfdrive.py[IN6S]: F:自驱调试链路：不接电控，自己按间隔反复发同一条任务请求并打印结果 | R:code:src/core/fsm.py, code:src/core/protocol.py, code:src/main.py | A:SelfDriveLink, parse_task, format_result | S:不打开串口也不重发；每条请求换新 seq，否则命中去重键变成原样重发上次结果；收到结果前绝不发第二条，否则会顶掉还在等的作业
 
 ===D:/edge/projects/club/gongchuang-vision/tools/===
 calibrate_camera.py[XL6S]: F:用成对实测点拟合相机外参并写出 yaml | R:code:src/algorithms/geometry.py | A:main, _pairs | S:必须用 --pair px,py,mm,mm 传点，分开传 --px/--mm 会被 argparse 当成选项——车体毫米坐标常为负值；残差大于 10mm 判为点配对或单位有误并返回非零

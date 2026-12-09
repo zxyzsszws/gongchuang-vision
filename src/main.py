@@ -9,6 +9,8 @@ V2.2.0 的视觉只做三件事，全部**按需应答**，所以装配很轻：
   一律回「没准备好」；任务 3（对准主圆）优先用主圆外圈实测，量不到时按请求里的
   相机高度与 ``focal_px`` 现算，两者都没有才回「没准备好」。两种情况都不会瞎猜尺度。
 - ``--debug``：弹出实时叠加图，把识别结果画在画面上并带滑条，用来现调参数。
+- ``--debug-task scan|turntable|align``：自驱调试。视觉自己反复发这一条请求、
+  不等电控，也不打开串口，一直重复到按 Ctrl-C 或到 ``--max-seconds``。
 """
 import argparse
 import time
@@ -17,6 +19,7 @@ from .config import load_config
 from .core.fsm import MatchFSM
 from .core.protocol import TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE
 from .devices.link import MockMcu, SerialLink
+from .devices.selfdrive import SelfDriveLink, TASK_LABELS, parse_task
 from .devices.sim_scene import SimScene
 from .logsetup import setup_logging
 
@@ -31,7 +34,7 @@ def _build_sim(cfg):
     return mcu, scene
 
 
-def _build_live(cfg, mode):
+def _build_live(cfg, mode, with_link=True):
     from .algorithms.geometry import load_camera_calib
     from .devices.camera import make_camera
     from .devices.vision import VisionPerceive
@@ -48,7 +51,9 @@ def _build_live(cfg, mode):
               "任务 3（对准主圆）仍可工作，但外圈量不到时也会失败。"
               "请按 README §6 标定并设置 camera_calib_file。")
     cam = make_camera(cfg, mode)
-    link = SerialLink(cfg["serial"]["port"], cfg["serial"]["baudrate"])
+    # 自驱调试不接电控：串口常常根本没插，打开只会直接报错。
+    link = SerialLink(cfg["serial"]["port"], cfg["serial"]["baudrate"]) \
+        if with_link else None
     return link, VisionPerceive(cam, cfg, calib=calib)
 
 
@@ -66,10 +71,40 @@ def _sim_dialog(mcu, now):
         mcu.request_align(now)
 
 
-def run(cfg_path, mode, max_seconds=120.0, debug=None):
+def _selfdrive_link(cfg, debug_task, repeat_interval=None, align_l_mm=None,
+                    align_alpha_deg=None, camera_height_mm=None):
+    """按命令行与配置造一条自驱链路（命令行优先，配置缺省再兜一层默认值）。"""
+    dt = cfg.get("debug_task") or {}
+
+    def pick(cli, key, default):
+        if cli is not None:
+            return cli
+        return dt.get(key, default)
+
+    return SelfDriveLink(
+        parse_task(debug_task),
+        repeat_interval_s=pick(repeat_interval, "repeat_interval_s", 1.0),
+        align_l_mm=pick(align_l_mm, "align_l_mm", 600.0),
+        align_alpha_deg=pick(align_alpha_deg, "align_alpha_deg", 0.0),
+        camera_height_mm=pick(camera_height_mm, "camera_height_mm", 600.0),
+    )
+
+
+def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
+        repeat_interval=None, align_l_mm=None, align_alpha_deg=None,
+        camera_height_mm=None):
     cfg = load_config(cfg_path)
 
-    if mode == "sim":
+    if debug_task:
+        # 自驱调试：链路自己发请求，不接串口，也不需要电控。
+        link = _selfdrive_link(cfg, debug_task, repeat_interval, align_l_mm,
+                               align_alpha_deg, camera_height_mm)
+        if mode == "sim":
+            _, perceive = _build_sim(cfg)
+        else:
+            _, perceive = _build_live(dict(cfg, mode=mode), mode,
+                                      with_link=False)
+    elif mode == "sim":
         link, perceive = _build_sim(cfg)
     else:
         link, perceive = _build_live(dict(cfg, mode=mode), mode)
@@ -89,27 +124,42 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None):
                          scale=dv.get("scale", 1.0),
                          log_dir=cfg.get("log_dir", "logs"))
 
-    if mode == "sim":
-        # 虚拟时钟：固定 dt 逐步驱动，无墙钟竞态 → e2e 完全确定性、可复现。
-        now, dt = 0.0, 0.02
-        while now < max_seconds and fsm.state != "SAFESTOP":
-            link.tick(now)
-            _sim_dialog(link, now)
-            perceive.advance(dt)
-            fsm.step(now)
-            if view is not None and view.due(now):
-                if not view.update(perceive, fsm, now):
-                    break
-            now += dt
-    else:
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < max_seconds and fsm.state != "SAFESTOP":
-            now = time.monotonic() - t0
-            fsm.step(now)
-            if view is not None and view.due(now):
-                if not view.update(perceive, fsm, now):
-                    break
-            time.sleep(0.02)
+    if debug_task:
+        print("[自驱调试] 反复执行「%s」，每 %.2fs 一轮；"
+              "不接电控、不发串口。Ctrl-C 或到时限退出。" % (
+                  TASK_LABELS[link.task], link.repeat_interval_s))
+        if link.task == TASK_ALIGN:
+            print("[自驱调试] 任务 3 的请求带臂状态：l=%.0fmm α=%.1f° "
+                  "相机高度=%.0fmm（高度填错时尺度会按比例偏）" % (
+                      link.align_l_mm, link.align_alpha_deg,
+                      link.camera_height_mm))
+
+    try:
+        if mode == "sim":
+            # 虚拟时钟：固定 dt 逐步驱动，无墙钟竞态 → e2e 完全确定性、可复现。
+            now, dt = 0.0, 0.02
+            while now < max_seconds and fsm.state != "SAFESTOP":
+                link.tick(now)
+                if not debug_task:
+                    _sim_dialog(link, now)
+                perceive.advance(dt)
+                fsm.step(now)
+                if view is not None and view.due(now):
+                    if not view.update(perceive, fsm, now):
+                        break
+                now += dt
+        else:
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < max_seconds and fsm.state != "SAFESTOP":
+                now = time.monotonic() - t0
+                fsm.step(now)
+                if view is not None and view.due(now):
+                    if not view.update(perceive, fsm, now):
+                        break
+                time.sleep(0.02)
+    except KeyboardInterrupt:
+        # 自驱调试本来就该一直跑下去，Ctrl-C 是正常退出方式，不是故障。
+        print("\n[自驱调试] 已中断。")
 
     if view is not None:
         view.close()
@@ -135,12 +185,26 @@ def main(argv=None):
                      default=None, help="强制打开实时叠加图")
     grp.add_argument("--no-debug", dest="debug", action="store_false",
                      help="强制关闭实时叠加图")
+    ap.add_argument("--debug-task", choices=["scan", "turntable", "align"],
+                    default=None,
+                    help="自驱调试：只反复跑这一条任务，不等电控、不开串口")
+    ap.add_argument("--repeat-interval", type=float, default=None,
+                    help="自驱调试：收到结果后隔几秒再发下一条（缺省读配置）")
+    ap.add_argument("--align-l", type=float, default=None,
+                    help="自驱调试任务 3：臂伸出长度 l（mm）")
+    ap.add_argument("--align-alpha", type=float, default=None,
+                    help="自驱调试任务 3：臂 yaw α（度）")
+    ap.add_argument("--align-height", type=float, default=None,
+                    help="自驱调试任务 3：相机离地高度 h（mm），填错尺度会按比例偏")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     setup_logging(cfg.get("log_dir", "logs"))  # 结构化 JSONL 运行日志（复盘用）
     mode = args.mode or cfg.get("mode", "sim")
     fsm = run(args.config, mode, max_seconds=args.max_seconds,
-              debug=args.debug)
+              debug=args.debug, debug_task=args.debug_task,
+              repeat_interval=args.repeat_interval,
+              align_l_mm=args.align_l, align_alpha_deg=args.align_alpha,
+              camera_height_mm=args.align_height)
     for e in fsm.log_events:  # 状态迁移与关键事件
         print(e)
     # 视觉单元是按需应答的仪器，不判断比赛何时结束，因此没有「完成」这个终态。

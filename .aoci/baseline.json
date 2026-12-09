@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T14:04:39Z",
-  "updated_at": "2026-12-08T13:46:42Z",
+  "updated_at": "2026-12-08T14:08:18Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -22,15 +22,15 @@
     },
     "README.md": {
       "role": "index",
-      "sha256": "6e952b136ec37ba63d1e9463733e2f1bfcfcd1a781e9bb4163807472a09e2f8b",
-      "size": 25081,
-      "normalized_sha256": "6e952b136ec37ba63d1e9463733e2f1bfcfcd1a781e9bb4163807472a09e2f8b"
+      "sha256": "b4ece16ebeefcc92b15b69d64f948e798bf04a0223ed54d1cd246cbe1db0cf88",
+      "size": 28495,
+      "normalized_sha256": "b4ece16ebeefcc92b15b69d64f948e798bf04a0223ed54d1cd246cbe1db0cf88"
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "942035102b11d4ba07933def59f4c7303d43e239ec96368fc90b4b106e95c245",
-      "size": 15699,
-      "normalized_sha256": "942035102b11d4ba07933def59f4c7303d43e239ec96368fc90b4b106e95c245"
+      "sha256": "1d9e493e336111ec9049783b0f901c7b02d80938e1514affbf279c842d73d531",
+      "size": 16422,
+      "normalized_sha256": "1d9e493e336111ec9049783b0f901c7b02d80938e1514affbf279c842d73d531"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -52,9 +52,9 @@
     },
     "config/default.yaml": {
       "role": "index",
-      "sha256": "e584f190a41dd88cbc4788ea0c2fe6b6ff1f32b08d23dee92805aaac82a72279",
-      "size": 5149,
-      "normalized_sha256": "e584f190a41dd88cbc4788ea0c2fe6b6ff1f32b08d23dee92805aaac82a72279"
+      "sha256": "a2fd78f0d6086a6691aef535d51d410ee6c17250dd8ce425b1226649f1b21113",
+      "size": 5912,
+      "normalized_sha256": "a2fd78f0d6086a6691aef535d51d410ee6c17250dd8ce425b1226649f1b21113"
     },
     "docs/architecture.md": {
       "role": "index",
@@ -258,6 +258,12 @@
       "size": 8665,
       "normalized_sha256": "4dbd566a52717eb8c320856fd868026bb1358b8537597796b9c710f2c50f7670"
     },
+    "src/devices/selfdrive.py": {
+      "role": "index",
+      "sha256": "1475cdfd7e0bf30194f91046fb4d1de95602b443a9e19ad4dae5864a03f22f22",
+      "size": 8367,
+      "normalized_sha256": "1475cdfd7e0bf30194f91046fb4d1de95602b443a9e19ad4dae5864a03f22f22"
+    },
     "src/devices/sim_scene.py": {
       "role": "index",
       "sha256": "1185bb9b0c997422bf952d321ada1f52ab1a3774546a32309e94108eb612bdde",
@@ -278,9 +284,9 @@
     },
     "src/main.py": {
       "role": "index",
-      "sha256": "a5eafa76eed8a0ece6329ebf8f69d12e55d049202b2fc46423e6a7f7c0b6cb36",
-      "size": 6743,
-      "normalized_sha256": "a5eafa76eed8a0ece6329ebf8f69d12e55d049202b2fc46423e6a7f7c0b6cb36"
+      "sha256": "ecad848cef13af761e79bb550743e1aac696722421a9e6800464c97ae0162e07",
+      "size": 10363,
+      "normalized_sha256": "ecad848cef13af761e79bb550743e1aac696722421a9e6800464c97ae0162e07"
     },
     "tests/conftest.py": {
       "role": "observe",
@@ -395,6 +401,12 @@
       "sha256": "6d47511bead74f920009b0eb9184286f7ae47d7905ed9d397220bc0481dfd166",
       "size": 7472,
       "normalized_sha256": "6d47511bead74f920009b0eb9184286f7ae47d7905ed9d397220bc0481dfd166"
+    },
+    "tests/test_selfdrive.py": {
+      "role": "observe",
+      "sha256": "c25ffcc753f9b5385aa265a3729bffed73dc6606c7884b34b3caaaabbf3fe0de",
+      "size": 8779,
+      "normalized_sha256": "c25ffcc753f9b5385aa265a3729bffed73dc6606c7884b34b3caaaabbf3fe0de"
     },
     "tests/test_turntable.py": {
       "role": "observe",
