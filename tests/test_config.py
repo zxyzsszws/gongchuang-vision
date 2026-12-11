@@ -16,7 +16,7 @@ def test_timing_keys_match_doc_table():
     cfg = load_config("config/default.yaml")
     assert cfg_get(cfg, "timing.frame_interval_ms") == 20
     assert cfg_get(cfg, "timing.scan_timeout_s") == 3
-    assert cfg_get(cfg, "timing.turntable_timeout_s") == 3
+    assert cfg_get(cfg, "timing.turntable_timeout_s") == 12
     assert cfg_get(cfg, "timing.max_bad_requests") == 5
 
 
@@ -75,24 +75,50 @@ def test_fill_and_dedup_thresholds_are_sane():
 
 def test_sim_keys_present():
     cfg = load_config("config/default.yaml")
-    for key in ("jitter_mm", "turntable_omega01", "turntable_stop_after_s"):
+    for key in ("jitter_px", "turntable_omega01", "turntable_stop_after_s"):
         assert key in cfg["sim"], f"sim 配置缺 {key}"
-    for dead in ("drift_mm_per_m", "drift_deg_per_m", "leg_mm", "speed_mm_s"):
+    for dead in ("drift_mm_per_m", "drift_deg_per_m", "leg_mm", "speed_mm_s",
+                 "jitter_mm"):
         assert dead not in cfg["sim"], f"sim 里仍残留已删除的 {dead!r}"
 
 
 def test_turntable_section_is_complete():
-    """停稳判定的两套策略都要能配；缺参数会让现场无法切换。"""
+    """三个区域与三套到位判据都要能配；缺参数会让现场无法切换。"""
     cfg = load_config("config/default.yaml")
     tt = cfg["turntable"]
-    assert tt["stop_strategy"] in ("motion", "containment")
-    for key in ("pick_point_mm", "material_radius_mm", "tol_mm", "hold_s",
-                "pick_tol_mm", "containment_margin"):
+    assert tt["presence"] in ("fraction", "containment", "centroid")
+    for key in ("regions", "min_fraction", "max_runner_up", "min_inside_ratio",
+                "motion_on", "motion_off", "hold_s"):
         assert key in tt, f"turntable 配置缺 {key}"
-    assert len(tt["pick_point_mm"]) == 2
-    assert tt["material_radius_mm"] > 0
-    assert tt["hold_s"] > 0 and tt["tol_mm"] > 0
-    assert tt["containment_margin"] > 1.0, "边界圆必须比物料大，否则永远判不过"
+
+    assert len(tt["regions"]) == 3, "必须是 1、2、3 号三个区域"
+    assert [r["index"] for r in tt["regions"]] == [1, 2, 3]
+    for region in tt["regions"]:
+        assert len(region["center"]) == 2
+        assert region["radius"] > 0
+    assert tt["hold_s"] > 0
+    assert tt["motion_off"] < tt["motion_on"], "两个帧差门限之间必须有回差"
+    assert 0 < tt["min_fraction"] < 1
+
+
+def test_old_turntable_keys_are_gone():
+    """取料点那一套（毫米域、单点）已经不存在了，留着只会诱导改回去。"""
+    cfg = load_config("config/default.yaml")
+    for dead in ("stop_strategy", "pick_point_mm", "material_radius_mm",
+                 "tol_mm", "pick_tol_mm", "containment_margin"):
+        assert dead not in cfg["turntable"], f"turntable 里仍残留 {dead!r}"
+
+
+def test_colour_table_covers_six_ids_and_wraps_red():
+    """六个色号都要有；红色必须跨色相环的 0，否则偏洋红的物料认不出来。"""
+    cfg = load_config("config/default.yaml")
+    table = cfg["color"]["hsv_table"]
+    assert set(table) == {1, 2, 3, 4, 5, 6}
+    from src.algorithms.color_detect import iter_ranges
+    reds = iter_ranges(table[1])
+    assert len(reds) >= 2, "红色要给两段：色相环高端与低端"
+    assert any(lo[0] >= 160 for lo, _hi in reds)
+    assert any(hi[0] <= 12 for _lo, hi in reds)
 
 
 def test_fsm_accepts_the_shipped_config():

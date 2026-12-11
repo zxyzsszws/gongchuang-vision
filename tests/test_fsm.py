@@ -176,16 +176,16 @@ def test_scan_timeout_is_read_as_seconds_not_milliseconds():
     assert not any(e[0] == "SCAN_TIMEOUT" for e in fsm.log_events)
 
 
-# ---------- 任务 2：转盘取料点 ----------
+# ---------- 任务 2：转盘三个区域的颜色 ----------
 
 def _turntable_scene(stop_after_s=1.0):
-    """转盘先转一秒再停；停机时 0 号工位（颜色 4）正对取料点。"""
+    """转盘先转一阵再停；停机时三个工位正好落在 1、2、3 号区域上。"""
     return SimScene(station_colors=(4, 5, 2), omega01=600,
-                    stop_after_s=stop_after_s, jitter_mm=0.0)
+                    stop_after_s=stop_after_s, jitter_px=0.0)
 
 
 def test_turntable_answers_once_it_stops():
-    """先转后停：停机之后才回颜色，而且颜色必须是停在取料点上的那个。"""
+    """先转后停：停机之后才回颜色，按 1、2、3 号区域的顺序。"""
     link = FakeLink()
     scene = _turntable_scene(stop_after_s=0.6)
     fsm = _fsm(link, scene)
@@ -201,14 +201,15 @@ def test_turntable_answers_once_it_stops():
     assert link.results(), "转盘停下后必须有应答"
     echo, task, status, body = _parse(link.last())
     assert (echo, task, status) == (3, TASK_TURNTABLE, ST_OK)
-    assert body == bytes((4,)), "0 号工位（颜色 4）停在取料点上"
+    assert body == bytes((4, 5, 2)), "三个区域按 1、2、3 号顺序各一个颜色"
+    assert len(link.last().data) == 6
 
 
 def test_turntable_does_not_answer_while_still_moving():
     """转着的时候不能答：答早了电控会照着错颜色去取。"""
     link = FakeLink()
     scene = SimScene(station_colors=(4, 5, 2), omega01=600,
-                     stop_after_s=None, jitter_mm=0.0)      # 一直转
+                     stop_after_s=None, jitter_px=0.0)      # 一直转
     fsm = _fsm(link, scene)
     fsm.cfg["timing"]["turntable_timeout_s"] = 0.8
 
@@ -221,11 +222,13 @@ def test_turntable_does_not_answer_while_still_moving():
     assert link.results() == [], "还在转，不该有结果"
 
 
-def test_turntable_times_out_when_never_stopping():
-    """一直不停就超时回「没准备好」：电控据此决定重发还是放弃。"""
+def test_turntable_ignores_a_stop_that_happened_before_the_request():
+    """请求到达时转盘已经停着：这一次停止不算，要等它再转、再停。
+
+    合成场景里转盘从头到尾不动，所以永远等不到「运动 → 静止」，只能超时。
+    """
     link = FakeLink()
-    scene = SimScene(station_colors=(4, 5, 2), omega01=600,
-                     stop_after_s=None, jitter_mm=0.0)
+    scene = _turntable_scene(stop_after_s=0.0)     # 一开始就停着
     fsm = _fsm(link, scene)
     fsm.cfg["timing"]["turntable_timeout_s"] = 0.5
 
@@ -238,13 +241,34 @@ def test_turntable_times_out_when_never_stopping():
 
     echo, task, status, body = _parse(link.last())
     assert (task, status) == (TASK_TURNTABLE, ST_NOT_READY)
-    assert body == b"\x00", "失败帧也要按 RES_LEN 补齐，只填 0"
-    assert len(link.last().data) == 4
+    assert body == b"\x00\x00\x00", "失败帧也要按 RES_LEN 补齐，只填 0"
+    assert any(e[0] == "TURNTABLE_TIMEOUT" for e in fsm.log_events)
+
+
+def test_turntable_times_out_when_never_stopping():
+    """一直不停就超时回「没准备好」：电控据此决定重发还是放弃。"""
+    link = FakeLink()
+    scene = SimScene(station_colors=(4, 5, 2), omega01=600,
+                     stop_after_s=None, jitter_px=0.0)
+    fsm = _fsm(link, scene)
+    fsm.cfg["timing"]["turntable_timeout_s"] = 0.5
+
+    link.push(_req(TASK_TURNTABLE))
+    now = 0.0
+    while now < 1.0 and not link.results():
+        fsm.step(now)
+        scene.advance(0.02)
+        now += 0.02
+
+    echo, task, status, body = _parse(link.last())
+    assert (task, status) == (TASK_TURNTABLE, ST_NOT_READY)
+    assert body == b"\x00\x00\x00"
+    assert len(link.last().data) == 6
     assert any(e[0] == "TURNTABLE_TIMEOUT" for e in fsm.log_events)
 
 
 def test_turntable_reset_between_requests():
-    """同一个判定器会被复用：新请求必须重新计时，不能沿用上一次的静止结论。"""
+    """同一个判定器会被复用：新请求必须重新开始，不能沿用上一次的结论。"""
     link = FakeLink()
     scene = _turntable_scene(stop_after_s=0.3)
     fsm = _fsm(link, scene)
@@ -258,12 +282,31 @@ def test_turntable_reset_between_requests():
         now += 0.02
     assert len(link.results()) == 1
 
-    # 第二次请求：立刻问，此时转盘仍是静止的，但判定器必须从零开始累计
+    # 第二次请求：此刻转盘仍然停着，但判定器必须忘掉「已经见过运动」
     link.push(_req(TASK_TURNTABLE, seq=2))
     fsm.step(now)
-    _2 = link.results()
-    assert len(_2) == 1, "第一拍不该立即作答"
-    assert fsm._settle is not None and fsm._settle._anchor is not None
+    assert len(link.results()) == 1, "已经停着的那一次不该立即作答"
+    assert fsm._judge is not None and fsm._judge.seen_motion is False
+
+
+def test_turntable_reports_not_ready_when_a_region_is_empty():
+    """停稳时某个区域没有物料：整帧回「没准备好」，不猜颜色。"""
+    link = FakeLink()
+    scene = SimScene(station_colors=(4,), omega01=600, stop_after_s=0.3,
+                     jitter_px=0.0)          # 只有 1 号工位有物料
+    fsm = _fsm(link, scene)
+    fsm.cfg["timing"]["turntable_timeout_s"] = 3.0
+
+    link.push(_req(TASK_TURNTABLE))
+    now = 0.0
+    while now < 1.5 and not link.results():
+        fsm.step(now)
+        scene.advance(0.02)
+        now += 0.02
+
+    echo, task, status, body = _parse(link.last())
+    assert (task, status) == (TASK_TURNTABLE, ST_NOT_READY)
+    assert any(e[0] == "TURNTABLE_INCOMPLETE" for e in fsm.log_events)
 
 
 # ---------- 任务 3：三圆位姿 ----------
@@ -284,7 +327,7 @@ def test_pose_with_origin_at_the_optical_centre():
     所以 body 原点在相机正下方偏 +Y（画面下）l。
     """
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     link.push(_pose_req())
     fsm.step(0.0)
 
@@ -300,7 +343,7 @@ def test_pose_yaw_follows_the_line_of_centres():
     """连线相对画面左逆时针转 10°，解出的 yaw 就是 10°。"""
     link = FakeLink()
     fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), circle_yaw_deg=10.0,
-                              jitter_mm=0.0))
+                              jitter_px=0.0))
     link.push(_pose_req())
     fsm.step(0.0)
 
@@ -315,7 +358,7 @@ def test_pose_180_degree_ambiguity_picks_the_smaller_yaw():
     """
     link = FakeLink()
     fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), circle_yaw_deg=170.0,
-                              jitter_mm=0.0))
+                              jitter_px=0.0))
     link.push(_pose_req())
     fsm.step(0.0)
 
@@ -326,7 +369,7 @@ def test_pose_180_degree_ambiguity_picks_the_smaller_yaw():
 def test_pose_subtracts_the_machine_offset():
     """machine 原点相对 body 原点有偏移时，body 的坐标要跟着挪。"""
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     fsm.cfg["circle"]["diff_x"] = 30.0
     fsm.cfg["circle"]["diff_y"] = 40.0
     link.push(_pose_req(l_mm=600))
@@ -354,7 +397,7 @@ def test_pose_without_three_circles_reports_not_ready():
 def test_pose_with_zero_height_reports_not_ready():
     """h 填 0 视同没量到：算不出预测半径，也就没有依据筛圆。"""
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     link.push(_pose_req(h_mm=0))
     fsm.step(0.0)
 
@@ -386,7 +429,7 @@ def test_pose_scale_mismatch_reports_not_ready():
     这种错不拦住的话，位置会整体按比例偏而方向完全正常，现场极难发现。
     """
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     fsm.cfg["circle"]["r_mm"] = 70.0        # 画面里是 60mm
     link.push(_pose_req())
     fsm.step(0.0)
@@ -399,7 +442,7 @@ def test_pose_scale_mismatch_reports_not_ready():
 def test_pose_wrong_spacing_reports_unsolvable():
     """认到了三个圆，但间距与配置对不上：测到了但不可信，重试没意义。"""
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     fsm.cfg["circle"]["spacing_mm"] = 260.0   # 画面里是 200mm
     link.push(_pose_req())
     fsm.step(0.0)
@@ -411,7 +454,7 @@ def test_pose_wrong_spacing_reports_unsolvable():
 def test_pose_radius_filter_rejects_wrong_sized_circles():
     """半径离预测值太远的圆一律舍去：h 报大一倍时，三个圆就都认不出来了。"""
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     link.push(_pose_req(h_mm=1200))
     fsm.step(0.0)
 
@@ -562,7 +605,7 @@ def test_new_request_abandons_the_pending_one():
     """电控改问别的了：旧作业丢掉，不等它了。"""
     link = FakeLink()
     scene = SimScene(station_colors=(4, 5, 2), omega01=600,
-                     stop_after_s=None, jitter_mm=0.0)
+                     stop_after_s=None, jitter_px=0.0)
     fsm = _fsm(link, scene)
     link.push(_req(TASK_TURNTABLE, seq=1))
     fsm.step(0.0)
@@ -573,7 +616,7 @@ def test_new_request_abandons_the_pending_one():
     fsm.step(0.1)
     assert fsm._job is not old, "旧作业必须被丢掉"
     assert fsm._job.msg.task == TASK_SCAN, "现在挂着的是新的扫码作业"
-    assert any(e[0] == "PICK_COLOR" or e[0] == "TURNTABLE_TIMEOUT"
+    assert any(e[0] == "PICK_COLORS" or e[0] == "TURNTABLE_TIMEOUT"
                for e in fsm.log_events) is False, "旧作业不该再产出结果"
 
 
@@ -635,7 +678,7 @@ def test_correct_length_is_accepted():
 
 def test_fsm_keeps_the_last_pose_for_the_overlay():
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     assert fsm.last_pose is None
     link.push(_pose_req())
     fsm.step(0.0)
@@ -647,7 +690,7 @@ def test_trace_printer_gets_the_pose_before_the_result_is_sent():
     """过程要先于结果帧打印，否则终端里结果行会跑到过程前面。"""
     seen = []
     link = FakeLink()
-    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0))
     fsm.trace_printer = lambda pose: seen.append(len(link.sent))
     link.push(_pose_req())
     fsm.step(0.0)

@@ -1,12 +1,13 @@
 """live 感知链路：相机帧 → 检测 → 三件测量结果。
 
-V2.2.0 的感知层只做三件事：读码、量主圆、量转盘色块。它**不再解车身位姿**，
-所以这里也不再需要场地图与位姿投影——直接渲染一张图，看能不能把该量的量出来。
+感知层只做三件事：读码、量三个圆、量转盘三个区域里的颜色。它**不再解车身
+位姿**，所以这里也不再需要场地图与位姿投影——直接渲染一张图，看能不能把该量
+的量出来。
 
 这一层最容易被「看起来能跑」掩盖的缺陷是坐标系与尺度：
-- 主圆的像素偏移若忘了换毫米，d 会整体按 mm/px 缩小；
-- 转盘色块若没绕取料点缩放，颜色判定的距离门限全部失效；
-- 没有外参时若照常输出，电控会拿到方向错位的测量结果。
+- 圆的像素偏移若忘了换毫米，位姿会整体按 mm/px 缩小；
+- 区域读数若把区域号与颜色对错位，电控会取错物料；
+- 没有外参时若照常输出位姿，电控会拿到尺度全错的测量结果。
 
 所以每条都用一个「偏移量已知」的合成图去反查，而不是只看函数不抛异常。
 """
@@ -31,6 +32,11 @@ def _cfg():
     with open(repo_path("config", "default.yaml"), encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     cfg["target"] = dict(cfg["target"], search_radius=[15, 90], min_rings=3)
+    # 测试画面只有 640×480，把三个区域挪进画面里
+    cfg["turntable"] = dict(cfg["turntable"], regions=[
+        {"index": 1, "center": [120, 240], "radius": 40},
+        {"index": 2, "center": [320, 240], "radius": 40},
+        {"index": 3, "center": [520, 240], "radius": 40}])
     return cfg
 
 
@@ -118,8 +124,9 @@ def test_mm_per_px_comes_from_the_calibration():
 def test_mm_per_px_is_none_without_calibration():
     """没有外参时**不许**编一个尺度出来。
 
-    转盘上没有已知尺寸物，尺度只能来自外参。凭空取 1.0mm/px 会让毫米坐标大小
-    全错，而形状与方向都正常——电控照着挪会越挪越偏，且不报错。
+    凭空取 1.0mm/px 会让毫米坐标大小全错，而形状与方向都正常——电控照着挪会
+    越挪越偏，且不报错。任务 2 已经整条路都在像素域，不依赖它；任务 3 缺了
+    ``focal_px`` 才真的答不出来。
     """
     per = _perceive(_blank(), calib=None)
     assert per.mm_per_px is None
@@ -130,69 +137,79 @@ def test_frame_size_is_reported():
     assert _perceive(_blank()).frame_size() == (FRAME_W, FRAME_H)
 
 
-# ---------- 转盘色块 ----------
+# ---------- 转盘三个区域 ----------
 
-def _red(x, y, r=25):
-    return int(x), int(y), r
+def _three_materials(img=None):
+    """在三个区域里各画一个物料：红、蓝、绿。"""
+    img = _blank() if img is None else img
+    cv2.circle(img, (120, 240), 25, (0, 0, 255), -1)     # 区域 1：红
+    cv2.circle(img, (320, 240), 25, (255, 0, 0), -1)     # 区域 2：蓝
+    cv2.circle(img, (520, 240), 25, (0, 255, 0), -1)     # 区域 3：绿
+    return img
 
 
-def test_turntable_blobs_are_returned_in_millimetres():
-    """色块要换到毫米：距画面中心 100px、2mm/px → 200mm。"""
+def test_turntable_reports_each_region_colour():
+    """三个区域各报各的颜色，顺序就是区域号。"""
+    per = _perceive(_three_materials())
+    readings, motion = per.turntable()
+    assert [r.index for r in readings] == [1, 2, 3]
+    assert [r.color for r in readings] == [1, 3, 4]
+    assert motion == 0.0, "第一帧没有上一帧可比"
+
+
+def test_turntable_reports_zero_for_an_empty_region():
+    """区域里没有物料是正常状态，报 0（没认出来），不是 None。"""
     img = _blank()
-    cv2.circle(img, (320 + 100, 240), 25, (0, 0, 255), -1)   # 纯红，色号 1
-    per = _perceive(img)
-    blobs, k = per.turntable()
-    assert blobs, "红色块必须被检出来"
-    assert k == SCALE
-    reds = [b for b in blobs if b.color == 1]
-    assert reds, f"色号 1 缺失，实际 {[b.color for b in blobs]}"
-    assert abs(reds[0].center[0] - 200.0) < 8.0, "像素偏移没换毫米"
-
-
-def test_turntable_radius_comes_from_the_area():
-    """半径由面积换算：画一个半径 25px 的圆，2mm/px → 约 50mm。"""
-    img = _blank()
-    cv2.circle(img, (320, 240), 25, (0, 0, 255), -1)
-    blobs, _k = _perceive(img).turntable()
-    reds = [b for b in blobs if b.color == 1]
-    assert reds
-    assert abs(reds[0].radius - 50.0) < 6.0
-
-
-def test_turntable_without_colour_returns_empty_not_none():
-    """画面里没有物料是正常状态，应返回空的色块列表而不是 None。
-
-    返回 None 表示「相机没帧」，两者混在一起会让 FSM 分不清该等还是该报错。
-    """
-    blobs, _k = _perceive(_blank()).turntable()
-    assert blobs == ()
+    cv2.circle(img, (320, 240), 25, (255, 0, 0), -1)
+    readings, _motion = _perceive(img).turntable()
+    assert readings[0].color == 0 and readings[2].color == 0
+    assert readings[1].color == 3
 
 
 def test_turntable_returns_none_without_a_frame():
     per = VisionPerceive(_ScriptedCamera([]), _cfg(), calib=CameraCalib(CALIB))
-    blobs, k = per.turntable()
-    assert blobs is None and k is None
+    assert per.turntable() is None
 
 
-def test_no_extrinsics_only_blocks_the_turntable_task():
-    """没有外参时：转盘那条路没尺度可用，必须不给结果；对准仍能靠主圆外圈自量。
+def test_motion_grows_when_the_picture_changes():
+    """帧差是「画面变没变」，与颜色分割无关：换一张图它就变大。"""
+    first = _three_materials()
+    second = _three_materials()
+    cv2.circle(second, (320, 120), 40, (0, 255, 255), -1)   # 多一块东西
+    per = VisionPerceive(_ScriptedCamera([first, second]), _cfg(),
+                         calib=CameraCalib(CALIB))
+    _r0, m0 = per.turntable()
+    _r1, m1 = per.turntable()
+    assert m0 == 0.0
+    assert m1 > m0
 
-    这条差别很容易搞混，所以分开断言：任务 3 的尺度来自主圆外圈实测
-    三个圆的实际半径（``circle.r_mm``），本来就是设计上不依赖外参的。
+
+def test_repeating_the_same_frame_does_not_look_like_motion():
+    """相机没给出新帧时不能把帧差算成 0 再当成「静止」——那等于白捡一次停止。"""
+    img = _three_materials()
+    per = VisionPerceive(_ScriptedCamera([img]), _cfg(),
+                         calib=CameraCalib(CALIB))
+    _r0, m0 = per.turntable()
+    _r1, m1 = per.turntable()
+    assert m1 == m0
+
+
+def test_turntable_no_longer_needs_extrinsics():
+    """任务 2 整条路都在像素域：没有外参也照常给读数。
+
+    区域是画面上的固定圆，颜色判定只看圆里的像素，与尺度无关。
     """
-    img = _blank()
-    _draw_ring(img, CENTRE)
-    cv2.circle(img, (int(CENTRE[0]) + 120, int(CENTRE[1])), 25, (0, 0, 255), -1)
-    per = VisionPerceive(_ScriptedCamera([img]), _cfg(), calib=None)
-
+    per = _perceive(_three_materials(), calib=None)
     assert per.has_extrinsics() is False
+    readings, _motion = per.turntable()
+    assert [r.color for r in readings] == [1, 3, 4]
 
-    blobs, k = per.turntable()
-    assert blobs is None and k is None, "转盘没尺度可用，不该给毫米坐标"
 
-    obs = per.ring()
-    assert obs is not None, "对准靠主圆外圈自量尺度，不需要外参"
-    assert obs.radius_px > 0
+def test_regions_come_from_the_config():
+    per = _perceive(_blank())
+    assert [r.index for r in per.regions] == [1, 2, 3]
+    assert per.regions[0].center == (120.0, 240.0)
+    assert per.regions[0].radius == 40.0
 
 
 # ---------- 装配 ----------

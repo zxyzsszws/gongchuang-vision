@@ -1,7 +1,7 @@
 """量尺标定工具（`tools/calibrate_measure.py`）的回归测试。
 
 重点固定三件事：
-1. 纯计算部分（尺度、focal_px、毫米偏移、HSV 建议）不依赖 I/O，可离线验证；
+1. 纯计算部分（尺度、focal_px、HSV 建议）不依赖 I/O，可离线验证；
 2. 非交互路径（--image + --from-points）能真正写出可被 `load_camera_calib` 读回的 yaml；
 3. 写文件时**保留**原 yaml 里已有的 rot/平移，不把多点拟合的结果冲掉。
 """
@@ -11,7 +11,7 @@ import pytest
 
 from src.algorithms.geometry import load_camera_calib
 from tools.calibrate_measure import (focal_px_from, hsv_advice, main,
-                                     offset_mm, scale_from_span, span_px)
+                                     scale_from_span, span_px)
 
 
 # ---------- 纯计算 ----------
@@ -50,11 +50,6 @@ def test_scale_grows_linearly_with_height():
 def test_span_px():
     assert abs(span_px((0, 0), (3, 4)) - 5.0) < 1e-12
     assert abs(span_px((10, 10), (10, 10))) < 1e-12
-
-
-def test_offset_mm_relative_to_centre():
-    mx, my = offset_mm((340.0, 240.0), (320.0, 240.0), 1.5)
-    assert abs(mx - 30.0) < 1e-12 and abs(my) < 1e-12
 
 
 def test_hsv_advice_brackets_the_sample():

@@ -5,9 +5,9 @@ V2.2.0 的视觉只做三件事，全部**按需应答**，所以装配很轻：
 
 - sim：MockMcu + SimScene 合成感知，虚拟时钟逐步驱动，完全可复现。
 - live/replay：make_camera 相机帧驱动 VisionPerceive，链路为真实串口 SerialLink。
-  ``camera_calib_file`` 应当提供：任务 2（转盘颜色）的尺度只能来自外参，缺了会
-  一律回「没准备好」；任务 3（三圆位姿）靠外参里的 ``focal_px`` 预测圆的像素半径
-  并校验尺度，没有它就认不出那三个圆，一律回「没准备好」。两种情况都不会瞎猜尺度。
+  任务 2（转盘三区域颜色）整条路都在像素域，不需要相机外参；任务 3（三圆位姿）
+  靠外参里的 ``focal_px`` 预测圆的像素半径并校验尺度，缺了认不出那三个圆，
+  一律回「没准备好」——绝不瞎猜尺度。
 - ``--debug``：弹出实时叠加图，把识别结果画在画面上并带滑条，用来现调参数。
 - ``--debug-task scan|turntable|align``：自驱调试。视觉自己反复发这一条请求、
   不等电控，也不打开串口，一直重复到按 Ctrl-C 或到 ``--max-seconds``。
@@ -28,9 +28,10 @@ def _build_sim(cfg):
     sim_cfg = cfg.get("sim") or {}
     # 视觉不再上报位姿，模拟器也就不需要里程漂移这些参数了。
     mcu = MockMcu()
-    scene = SimScene(jitter_mm=sim_cfg.get("jitter_mm", 0.3),
+    scene = SimScene(jitter_px=sim_cfg.get("jitter_px", 0.3),
                      omega01=sim_cfg.get("turntable_omega01", 600),
-                     stop_after_s=sim_cfg.get("turntable_stop_after_s"))
+                     stop_after_s=sim_cfg.get("turntable_stop_after_s"),
+                     regions=(cfg.get("turntable") or {}).get("regions"))
     return mcu, scene
 
 
@@ -44,11 +45,13 @@ def _build_live(cfg, mode, with_link=True):
     if calib_path:
         calib = load_camera_calib(calib_path)
     if calib is None:
-        # 启动时不拦，但要大声说出来：没有外参时任务 2 会一直回「没准备好」，
-        # 现场很容易误判成「没看到东西」而去乱调阈值。任务 3 还有两条路——
-        # 主圆外圈实测，或按请求里的相机高度与 focal_px 现算；两条都不通才失败。
-        print("[警告] 没有可用相机外参：任务 2（转盘颜色）与任务 3（三圆位姿）"
-              "都将一律回 ST_NOT_READY。请按 README §6 标定并设置 camera_calib_file。")
+        # 启动时不拦，但要大声说出来：没有外参时任务 3 会一直回「没准备好」，
+        # 现场很容易误判成「没看到东西」而去乱调阈值。任务 2 整条路都在像素域，
+        # 不需要外参；任务 3 还有两条路——主圆外圈实测，或按请求里的相机高度与
+        # focal_px 现算；两条都不通才失败。
+        print("[警告] 没有可用相机外参：任务 3（三圆位姿）将一律回 ST_NOT_READY。"
+              "请按 README §6 标定并设置 camera_calib_file。"
+              "任务 2（转盘三区域颜色）是像素域的，不受影响。")
     cam = make_camera(cfg, mode)
     # 自驱调试不接电控：串口常常根本没插，打开只会直接报错。
     link = SerialLink(cfg["serial"]["port"], cfg["serial"]["baudrate"]) \
@@ -57,7 +60,7 @@ def _build_live(cfg, mode, with_link=True):
 
 
 def _sim_dialog(mcu, now):
-    """模拟电控按比赛流程问话：扫码 → 问取料点颜色 → 问对准。
+    """模拟电控按比赛流程问话：扫码 → 问转盘三个区域的颜色 → 问三圆位姿。
 
     这里刻意写得像真实电控：**只在需要的时候问，问完等结果**。视觉不知道
     「现在该干什么」，完全由这几帧请求驱动。

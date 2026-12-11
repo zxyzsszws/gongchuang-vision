@@ -27,8 +27,10 @@
         --from-points 200,240,320,240 --out config/camera_calib.yaml
 
 操作：窗口里依次点参考长度的**两个端点**，按任意键确认。
-加 `--pick-point` 再点一下取料点位置（输出 `turntable.pick_point_mm` 建议值）；
 加 `--sample-hsv N` 再点 N 下物料色块（输出 `color.hsv_table` 建议值）。
+
+任务 2 的三个区域不用这个工具量：它们是画面上的固定圆，直接在标注图上读像素
+坐标与半径，填进 `turntable.regions`。
 
 两点的连线方向不影响结果：这里只用**两点距离**，不需要旋转角。`rot_deg` 会保留
 输出文件里已有的值（当前协议不参与计算），没有则填 180。
@@ -80,17 +82,6 @@ def span_px(p1, p2):
     return (dx * dx + dy * dy) ** 0.5
 
 
-def offset_mm(point_px, center_px, scale_mm_per_px):
-    """像素点相对画面中心的毫米偏移。
-
-    轴向与 `algorithms/turntable.py` 的 `blobs_in_mm` 一致（不翻 y）：转盘那条路
-    只用距离，方向由 `pick_point` 自己表达，所以符号约定不影响判定。
-    """
-    k = float(scale_mm_per_px)
-    return ((float(point_px[0]) - float(center_px[0])) * k,
-            (float(point_px[1]) - float(center_px[1])) * k)
-
-
 def hsv_advice(h, s, v, h_margin=8, sv_lo_margin=40, sv_hi_margin=0):
     """由一个实测 HSV 给出 `hsv_table` 的上下限建议。
 
@@ -138,8 +129,8 @@ def write_calib(path, scale_mm_per_px, focal_px=None, rot_deg=None,
 
     with open(path, "w", encoding="utf-8") as f:
         f.write("# 相机外参：tools/calibrate_measure.py 量尺标定生成\n")
-        f.write("#   scale_mm_per_px 用于任务 2（转盘颜色），是量这一段时的尺度；\n")
-        f.write("#   focal_px 用于任务 3 的兜底尺度（mm/px = 相机高度 ÷ focal_px）。\n")
+        f.write("#   focal_px 用于任务 3 的兜底尺度（mm/px = 相机高度 ÷ focal_px）；\n")
+        f.write("#   scale_mm_per_px 是量这一段时的尺度，只给调试叠加图用，任务 2 不依赖它。\n")
         yaml.safe_dump(raw, f, allow_unicode=True, sort_keys=False,
                        default_flow_style=False)
     return raw
@@ -259,8 +250,6 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="输出 yaml 路径")
     ap.add_argument("--from-points",
                     help="非交互：x1,y1,x2,y2（参考长度的两个端点像素坐标）")
-    ap.add_argument("--pick-point", action="store_true",
-                    help="量完后另点一下取料点，输出 turntable.pick_point_mm 建议值")
     ap.add_argument("--sample-hsv", type=int, default=0, metavar="N",
                     help="量完后再点 N 下物料色块，输出 color.hsv_table 建议值")
     ap.add_argument("--rot-deg", type=float, default=None,
@@ -319,16 +308,6 @@ def main(argv=None):
     if "homography" in raw:
         print("  注意：文件里同时有 homography，load_camera_calib 会优先用它，"
               "本次写的 scale 不会生效。", file=sys.stderr)
-
-    if args.pick_point:
-        if args.from_points:
-            print("--pick-point 需要交互窗口，已跳过")
-        else:
-            (pt,) = pick_points(img, 1, "calibrate-pick",
-                                "click the pick point, then any key")
-            mx, my = offset_mm(pt, center, scale)
-            print(f"取料点像素 {pt} → 相对画面中心 ({mx:.1f}, {my:.1f}) mm")
-            print(f"  填进 turntable.pick_point_mm: [{mx:.1f}, {my:.1f}]")
 
     if args.sample_hsv:
         if args.from_points:

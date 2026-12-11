@@ -16,12 +16,16 @@
 | 任务码 | 要什么 | 视觉怎么做 |
 |---|---|---|
 | 1 | 任务计划 | 读二维码，自检后回 16 字节 |
-| 2 | 转盘取料点的颜色 | 连续取帧，判定停稳后回颜色 |
+| 2 | 转盘三个区域此刻的颜色 | 连续取帧，判出「刚刚停止」后回 3 个颜色 |
 | 3 | 车身在 circle sys 里的位姿 | 认三个共线圆，解出 (x, y) 与 yaw |
 
 任务 2 与 3 的差别在于**要不要等**：位姿是「电控已停稳，量一帧就行」，
-转盘取料是「电控已经把臂悬停住，等转盘停到取料点」——所以后者要在多帧之间
-维持判定状态，直到停稳或者超时。
+转盘是「电控已经把臂悬停住，等它转到位停下」——所以后者要在多帧之间维持判定
+状态，直到判出停止或者超时。
+
+任务 2 的等待是**等下一次停止**：请求到达时转盘如果已经停着，那一次停止不算，
+要等它再转、再停（判定器必须先看到运动）。所以超时上限要盖住「一整圈 + 一次
+停留」，不是「停一次」。
 
 ## 重发与去重
 
@@ -36,7 +40,8 @@ import struct
 
 from ..algorithms.circle_pose import (GRADE_BAD, CirclePose, TraceStep,
                                        solve_circle_pose)
-from ..algorithms.turntable import make_strategy
+from ..algorithms.color_detect import region_specs
+from ..algorithms.turntable import INCOMPLETE, OK, make_judge
 from ..core.protocol import (CMD_REQUEST, CMD_RESULT, REQ_LEN, RES_LEN,
                              ST_BAD_REQUEST, ST_NOT_READY, ST_OK, TASK_ALIGN,
                              TASK_SCAN, TASK_TURNTABLE, TASKS, Frame)
@@ -44,9 +49,6 @@ from ..core.taskplan import TaskPlanError, build_task_plan, describe
 
 STATES = ["SERVICE", "SAFESTOP"]
 
-# 默认取料点在画面光学中心；配置里可用 turntable.pick_point_mm 覆盖。
-_DEFAULT_PICK_POINT = (0.0, 0.0)
-_DEFAULT_MATERIAL_RADIUS_MM = 25.0
 # 三个圆外圈半径的缺省值（mm）。必须与赛场上量到的实物一致，否则尺度整体偏。
 _DEFAULT_CIRCLE_R_MM = 60.0
 _DEFAULT_CIRCLE_SPACING_MM = 200.0
@@ -81,9 +83,8 @@ class MatchFSM:
         self.bad_requests = 0
         self.resends = 0
 
-        # 转盘停稳判定器：按配置造，延迟到第一次收到任务 2 时再建，
-        # 这样「取料点」可以用第一次取帧时的画面尺寸来定。
-        self._settle = None
+        # 转盘「刚刚停止」判定器：按配置造，延迟到第一次收到任务 2 时再建
+        self._judge = None
 
     # ---------- 基础设施 ----------
 
@@ -285,37 +286,43 @@ class MatchFSM:
             return self._send_result(TASK_SCAN, ST_NOT_READY, b"",
                                      job.msg.seq, now)
 
-    # ---------- 任务 2：转盘取料点 ----------
+    # ---------- 任务 2：转盘三个区域的颜色 ----------
 
     def _start_turntable(self, msg, now):
-        if self._settle is None:
-            self._settle = self._make_settle()
-        self._settle.reset()
-        self._job = _Job(msg, now, self._timeout_s("turntable_timeout_s", 3.0))
+        if self._judge is None:
+            self._judge = self._make_judge()
+        self._judge.reset()
+        self._job = _Job(msg, now, self._timeout_s("turntable_timeout_s", 12.0))
         self._job.last_poll = now
         self._poll_turntable(self._job, now)
 
-    def _make_settle(self):
-        """按配置造停稳判定器。取料点默认在光学中心，物料半径从配置读。"""
+    def _make_judge(self):
+        """按配置造「刚刚停止」判定器。区域、到位判据与两个帧差门限都从配置读。"""
         cfg = self.cfg.get("turntable") or {}
-        pick = tuple(cfg.get("pick_point_mm", _DEFAULT_PICK_POINT))
-        radius = float(cfg.get("material_radius_mm",
-                               _DEFAULT_MATERIAL_RADIUS_MM))
-        return make_strategy(cfg, pick, radius)
+        return make_judge(cfg, region_specs(cfg.get("regions")))
 
     def _poll_turntable(self, job, now):
         reader = self._perceive("turntable")
         got = reader() if callable(reader) else None
-        blobs = got[0] if isinstance(got, tuple) else got
-        if blobs is not None:
+        if got is not None:
             from ..algorithms.types import TurntableFrame
-            color = self._settle.feed(TurntableFrame(t=now, blobs=blobs))
-            if color:
+            readings, motion = got
+            verdict = self._judge.feed(
+                TurntableFrame(t=now, readings=readings, motion=motion))
+            if verdict.state == OK:
                 self.counts[TASK_TURNTABLE] += 1
                 self._job = None
-                self.log_events.append(("PICK_COLOR", color, now))
+                self.log_events.append(("PICK_COLORS", verdict.colors, now))
                 return self._send_result(TASK_TURNTABLE, ST_OK,
-                                         bytes((color,)), job.msg.seq, now)
+                                         bytes(verdict.colors), job.msg.seq, now)
+            if verdict.state == INCOMPLETE:
+                # 停稳了但有区域空着或认不出：整帧回「没准备好」，不猜颜色
+                self.counts[TASK_TURNTABLE] += 1
+                self._job = None
+                self.log_events.append(("TURNTABLE_INCOMPLETE", verdict.missing,
+                                        now))
+                return self._send_result(TASK_TURNTABLE, ST_NOT_READY, b"",
+                                         job.msg.seq, now)
 
         if now - job.started >= job.timeout_s:
             self.log_events.append(("TURNTABLE_TIMEOUT", now))

@@ -1,4 +1,4 @@
-"""协议文档（`docs/protocol-v2.3.0.md`）与实现的一致性对账。
+"""协议文档（`docs/protocol-v2.4.0.md`）与实现的一致性对账。
 
 文档是交给电控组实现的契约，一旦与代码不符就是事故。这里做六类校验：
 
@@ -23,7 +23,7 @@ import pytest
 from src.core import protocol as P
 from src.core.protocol import Frame, decode_frame, encode
 
-DOC = Path(__file__).resolve().parent.parent / "docs" / "protocol-v2.3.0.md"
+DOC = Path(__file__).resolve().parent.parent / "docs" / "protocol-v2.4.0.md"
 
 
 def i16(v):
@@ -138,7 +138,7 @@ def test_each_task_has_a_field_table_and_a_struct(doc_text):
     """每条任务都必须有请求表、结果表与 C 结构体，缺一项电控就没法照着实现。"""
     for task, caption in (
         (P.TASK_SCAN, "任务码 1：扫码"),
-        (P.TASK_TURNTABLE, "任务码 2：转盘取料点此刻的颜色"),
+        (P.TASK_TURNTABLE, "任务码 2：转盘三个区域此刻的颜色"),
         (P.TASK_ALIGN, "任务码 3：车身位姿"),
     ):
         sec = doc_text.split(caption, 1)[1]
@@ -165,11 +165,14 @@ def test_task_3_payload_is_x_y_and_yaw(doc_text):
         assert gone not in head
 
 
-def test_task_2_result_carries_only_a_colour(doc_text):
+def test_task_2_result_carries_three_colours(doc_text):
+    """任务 2 的正文是三个颜色各 1 字节，按 1、2、3 号区域排列。"""
     rows = _table(doc_text, "表 1-9.2 结果（任务码 2）")
     offsets = {int(r[0]): int(r[1]) for r in rows}
-    assert offsets == {0: 3, 3: 1}
+    assert offsets == {0: 3, 3: 1, 4: 1, 5: 1}
     assert sum(offsets.values()) == P.RES_LEN[P.TASK_TURNTABLE]
+    sec = doc_text.split("表 1-9 任务码 2", 1)[1].split("表 1-10", 1)[0]
+    assert "region_color[3]" in sec
 
 
 def test_pose_request_carries_l_and_height_but_no_yaw(doc_text):

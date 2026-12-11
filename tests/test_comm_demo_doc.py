@@ -1,4 +1,4 @@
-"""通信演示页与实现的一致性对账（`docs/v2.3.0-comm-demo.html`）。
+"""通信演示页与实现的一致性对账（`docs/v2.4.0-comm-demo.html`）。
 
 演示页是给电控组看的「一眼看懂」材料，很容易在协议改动后忘记同步。
 这里把它里面写死的常量与表逐项对回 `protocol.py`，避免演示页变成
@@ -21,7 +21,7 @@ from src.core.protocol import (CMD_REQUEST, CMD_RESULT, ID_FIELD_LEN, REQ_LEN,
                                RES_LEN, TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE,
                                HEADER_LEN, TAIL_LEN)
 
-DEMO = Path(__file__).resolve().parent.parent / "docs" / "v2.3.0-comm-demo.html"
+DEMO = Path(__file__).resolve().parent.parent / "docs" / "v2.4.0-comm-demo.html"
 
 
 @pytest.fixture(scope="module")

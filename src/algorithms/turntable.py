@@ -1,176 +1,236 @@
-"""转盘取料点：判定「物料已经停稳」并认出它的颜色（毫米域，纯函数层）。
+"""转盘三个区域：判定「刚刚停止」并给出三个颜色（纯函数层，不碰 cv2）。
 
-## 这件事为什么不能靠「转盘在转/不转」
+## 要回答的问题
 
-电控知道转盘什么时候停，但视觉不知道，也不该被告知——停机时刻是电控的时序，
-视觉只需要看画面。所以判定完全靠画面：**同一块物料连续若干帧都不动，就算停稳**。
+电控问的是「转盘**刚刚停止**的那一刻，1、2、3 号区域各是什么颜色」。这句话里
+有两个要求，缺一不可：
 
-## 两种判定策略（接口一致，可配置切换）
+1. **刚刚停止**——不是「此刻静止」。请求到达时转盘可能已经停了一阵，那一次
+   停止要舍弃，等它再转、再停。
+2. **三个区域都要有物料**——任何一个区域空着或认不出颜色，都不能报颜色。
 
-用户提的「边界圆」与「连续几帧不动」是两种思路，现场可能各有优劣，所以两种都
-实现，用配置项 ``turntable.stop_strategy`` 选择：
+## 为什么不需要单独写「舍弃本次停止」
 
-- ``motion``：最近取料点的那块物料，连续 ``hold_s`` 秒内位移都小于 ``tol_mm``，
-  并且它离取料点不超过 ``pick_tol_mm``，就算停稳。这是通用做法，对停机位置没有
-  假设。缺点是转盘爬行（极慢地转）时可能被误判成停稳——所以 ``tol_mm`` 要比
-  爬行速度乘上 ``hold_s`` 大得多。
-- ``containment``：画面中心（或标定给出的取料点）画一个比物料略大的边界圆，
-  某块物料**完全落进边界圆内部**就算到位。这是用户画的那张图的思路：它直接检查
-  「位置对不对」，不关心速度，因此对爬行不敏感；代价是要求转盘停位精度高、
-  边界圆半径标得准。
+判定被拆成两道门：**先必须看到它在转，再判它静止**。请求到达时转盘如果已经
+停着，就永远等不到「运动 → 静止」这个跳变，自然不会作答——「舍弃」是这两道门
+的推论，不是另一条分支。
 
-两者都**只回答颜色**，不回答角度、不回答什么时候停——电控要的是「这次能取什么
-颜色」，其余都由它自己规划。
+## 运动信号用帧差，不用颜色占比
 
-## 为什么认不出就返回 None
+颜色占比一变就说明画面在动，但它认不出某个物料时会一直是 0，判不出「在转」。
+帧差只看画面变没变，与颜色分割无关：认不出颜色也照样知道转盘在动。所以这里
+用帧差做运动门，颜色读数只作为停止时的第二道确认。
+
+## 结果取静止段第一帧
+
+``hold_s`` 只用来**确认**它真的停了，读数取静止段第一帧那一份，不是等满
+``hold_s`` 之后那一帧。所以 ``hold_s`` 调大不会让「刚刚停止」变成「停了一会儿」。
+
+## 认不出就返回 None
 
 ``None`` 表示「此刻还判断不出」，不是「没有物料」。FSM 会继续等，等到自己的
 超时上限再回一帧「没准备好」。绝不能返回一个猜的颜色：取错颜色整个码垛都错，
 而且不会报任何错。
 """
-import math
+from .types import RegionReading, RegionSpec, TurntableFrame
 
-from .types import BlobMm, TurntableFrame
-
-# 停稳判定的缺省值。物料直径约 50mm，工位半径 150mm、6s 一转时，取料点附近的
-# 线速度约 150mm/s，即 20ms 一帧走 3mm 左右。所以判据不能看「相邻两帧差多少」
-# ——3mm 的位移永远小于任何能容忍抖动的门限，转着的转盘会被判成停稳。
-# 这里改成看「相对计时起点的累计位移」：转着的转盘 250ms 就漂出 38mm，一定超限；
-# 真停住时只剩标定与检测的抖动（亚毫米级）。
-DEFAULT_TOL_MM = 8.0
+# 到位判据的缺省值。实测（1600×1300 素材）停稳时圆内占比：红 0.84、绿 0.56、
+# 蓝在取料座里被白色卡座挡住一部分只有 0.28~0.54，第二名全是 0.00。所以占比
+# 下限不能高于 0.25，而第二名必须远小于它。
+DEFAULT_MIN_FRACTION = 0.25
+DEFAULT_MAX_RUNNER_UP = 0.10
+DEFAULT_MIN_INSIDE_RATIO = 0.95
+# 帧差门限。5 帧/秒的录像里整幅帧差：转着 2.2~8.0、停着 0.4~1.4，而且三段
+# 录像之间差别很大；真机 20ms 一帧，两个数都会小得多。这两个门限必须现场重新
+# 标定，配置里另有一份带 motion_roi 的参考值。
+DEFAULT_MOTION_ON = 2.0
+DEFAULT_MOTION_OFF = 1.0
 DEFAULT_HOLD_S = 0.25
-DEFAULT_PICK_TOL_MM = 25.0
-# 边界圆比物料大多少：留 15% 余量，太小会因抖动一直判不过，太大则相邻工位也满足。
-DEFAULT_CONTAINMENT_MARGIN = 1.15
+
+# 判定结果的三种状态
+WAIT = "wait"                 # 还没判出停止，继续等
+OK = "ok"                     # 停稳且三个区域都成立
+INCOMPLETE = "incomplete"     # 停稳了，但有区域空着或认不出
 
 
-def _nearest(blobs, point):
-    """离 ``point`` 最近的色块；没有色块时返回 None。"""
-    best, best_d = None, None
-    for b in blobs:
-        d = b.distance_to(point)
-        if best_d is None or d < best_d:
-            best, best_d = b, d
-    return best
+class Verdict:
+    """一次判定的结果。``colors`` 只在 ``state == OK`` 时有意义。"""
+
+    __slots__ = ("state", "colors", "missing")
+
+    def __init__(self, state, colors=(), missing=()):
+        self.state = state
+        self.colors = tuple(colors)
+        self.missing = tuple(missing)
+
+    def __repr__(self):
+        return "Verdict(%r, colors=%r, missing=%r)" % (self.state, self.colors,
+                                                       self.missing)
+
+    def __eq__(self, other):
+        return (isinstance(other, Verdict) and self.state == other.state
+                and self.colors == other.colors
+                and self.missing == other.missing)
 
 
-class SettleByMotion:
-    """连续若干帧不动就算停稳（``stop_strategy: motion``）。
+# ---------- 到位判据（接口固定，实现可换） ----------
+#
+# 三种判据回答同一个问题——「这个区域里此刻确实有一个物料」——但口径不同，
+# 现场哪种稳就用哪种，用配置项 ``turntable.presence`` 切换。它们的差别只在
+# 「物料要占到什么程度才算到位」，运动门与静止确认对三者完全一样。
 
-    判据是**相对计时起点的累计位移**，不是相邻两帧的位移。原因见 ``DEFAULT_TOL_MM``
-    的注释：慢速转动时单帧位移很小，只有累计量才能把「转」与「停」分开。
+
+class FractionPresence:
+    """圆内主导色占比够高，且第二名几乎没有（``presence: fraction``）。
+
+    最宽松，也最接近现场实际：杯子比画的圆还大，「整个物料都在圆里」永远不
+    成立，能判的只有「圆里绝大部分是这一种颜色」。
     """
 
-    name = "motion"
+    name = "fraction"
 
-    def __init__(self, pick_point, tol_mm=DEFAULT_TOL_MM,
-                 hold_s=DEFAULT_HOLD_S, pick_tol_mm=DEFAULT_PICK_TOL_MM):
-        self.pick_point = (float(pick_point[0]), float(pick_point[1]))
-        self.tol_mm = float(tol_mm)
-        self.hold_s = float(hold_s)
-        self.pick_tol_mm = float(pick_tol_mm)
-        self._anchor = None        # 计时起点的位置（累计位移的基准）
-        self._still_since = None   # 从哪一刻开始不动的
+    def __init__(self, min_fraction=DEFAULT_MIN_FRACTION,
+                 max_runner_up=DEFAULT_MAX_RUNNER_UP):
+        self.min_fraction = float(min_fraction)
+        self.max_runner_up = float(max_runner_up)
 
-    def reset(self):
-        self._anchor = None
-        self._still_since = None
-
-    def feed(self, frame: TurntableFrame):
-        """喂一帧；判定停稳时返回颜色（1~6），否则返回 None。"""
-        near = _nearest(frame.blobs, self.pick_point)
-        if near is None:
-            self.reset()           # 画面里没东西，之前的「静止」不再成立
-            return None
-
-        if (near.distance_to(self.pick_point) > self.pick_tol_mm
-                or near.color <= 0):
-            self.reset()           # 还没转到取料点，或者颜色认不出
-            return None
-
-        if self._anchor is None:
-            self._anchor = near.center
-            self._still_since = frame.t
-        elif near.distance_to(self._anchor) > self.tol_mm:
-            # 相对起点已经漂出容差：它还在动，计时重来
-            self._anchor = near.center
-            self._still_since = frame.t
-
-        if frame.t - self._still_since >= self.hold_s - 1e-9:
-            return near.color
-        return None
+    def ok(self, reading: RegionReading, region: RegionSpec) -> bool:
+        return (reading.color > 0
+                and reading.fraction >= self.min_fraction
+                and reading.runner_up_fraction <= self.max_runner_up)
 
 
-class SettleByContainment:
-    """物料完全落进取料点的边界圆内部就算到位（``stop_strategy: containment``）。
+class ContainmentPresence:
+    """该色最大连通块整个落在圆里（``presence: containment``）。
 
-    边界圆半径取 ``material_radius_mm * margin``：比物料略大，于是「完全进入」
-    等价于「圆心与取料点的偏差不超过 (margin-1)·r」，这个量级正好在停位精度之内，
-    同时相邻工位（相隔 120°、距离约 2.6 倍工位半径）绝不可能落进来。
+    直接检查「物料是不是整个都在区域里」，不关心它占了圆的多大。口径最严，
+    要求区域半径比物料大；按现在量到的半径（区域 85px、物料约 90px）它永远
+    判不过——留着是为了现场把圆放大之后能直接切过去。
     """
 
     name = "containment"
 
-    def __init__(self, pick_point, material_radius_mm,
-                 margin=DEFAULT_CONTAINMENT_MARGIN):
-        self.pick_point = (float(pick_point[0]), float(pick_point[1]))
-        self.material_radius_mm = float(material_radius_mm)
-        self.margin = float(margin)
+    def __init__(self, min_inside_ratio=DEFAULT_MIN_INSIDE_RATIO):
+        self.min_inside_ratio = float(min_inside_ratio)
+
+    def ok(self, reading: RegionReading, region: RegionSpec) -> bool:
+        return (reading.color > 0
+                and reading.inside_ratio >= self.min_inside_ratio)
+
+
+class CentroidPresence:
+    """该色最大连通块的质心落在圆里（``presence: centroid``）。
+
+    比 ``fraction`` 宽松：只看物料中心有没有进区域，不看它占了多少。转盘停位
+    偏一点也不会误判，代价是物料只有一小半压进区域时也会算到位。
+    """
+
+    name = "centroid"
+
+    def ok(self, reading: RegionReading, region: RegionSpec) -> bool:
+        return reading.color > 0 and region.contains(reading.blob_center)
+
+
+def make_presence(cfg):
+    """按配置造一个到位判据；配置不合法时抛 ValueError（早暴露好过静默取错）。"""
+    cfg = cfg or {}
+    name = cfg.get("presence", "fraction")
+    if name == "fraction":
+        return FractionPresence(
+            min_fraction=cfg.get("min_fraction", DEFAULT_MIN_FRACTION),
+            max_runner_up=cfg.get("max_runner_up", DEFAULT_MAX_RUNNER_UP))
+    if name == "containment":
+        return ContainmentPresence(
+            min_inside_ratio=cfg.get("min_inside_ratio",
+                                     DEFAULT_MIN_INSIDE_RATIO))
+    if name == "centroid":
+        return CentroidPresence()
+    raise ValueError(
+        f"turntable.presence 只能是 fraction / containment / centroid，"
+        f"收到 {name!r}")
+
+
+# ---------- 运动门 + 静止确认 ----------
+
+
+class TurntableJudge:
+    """先看到运动、再确认静止，然后按到位判据检查三个区域。
+
+    状态只有三样：``_seen_motion``（见过它转没有）、``_still_since``（从哪一刻
+    开始没动）、``_snapshot``（静止段第一帧的读数）。新请求必须 ``reset()``——
+    同一个 FSM 会复用同一个判定器，上一次的结论不能带过来。
+    """
+
+    def __init__(self, regions, presence, motion_on=DEFAULT_MOTION_ON,
+                 motion_off=DEFAULT_MOTION_OFF, hold_s=DEFAULT_HOLD_S):
+        self.regions = tuple(regions)
+        self.presence = presence
+        self.motion_on = float(motion_on)
+        self.motion_off = float(motion_off)
+        self.hold_s = float(hold_s)
+        if self.motion_off >= self.motion_on:
+            raise ValueError(
+                "motion_off 必须小于 motion_on，否则没有回差，"
+                "帧差在门限附近抖动时会一直判成在转")
+        self.reset()
 
     def reset(self):
-        pass                        # 无状态：每帧独立判断
+        self._seen_motion = False
+        self._still_since = None
+        self._snapshot = None
 
     @property
-    def boundary_radius_mm(self):
-        return self.material_radius_mm * self.margin
+    def seen_motion(self):
+        return self._seen_motion
 
-    def feed(self, frame: TurntableFrame):
-        """完全落进边界圆内部就返回颜色，否则 None。"""
-        limit = self.boundary_radius_mm
-        for b in frame.blobs:
-            if b.color <= 0:
-                continue
-            if b.distance_to(self.pick_point) + b.radius <= limit:
-                return b.color
-        return None
+    def feed(self, frame: TurntableFrame) -> Verdict:
+        """喂一帧，返回 ``Verdict``。"""
+        t = float(frame.t)
+
+        # 门一：必须先看到它在转
+        if frame.motion >= self.motion_on:
+            self._seen_motion = True
+            self._still_since = None
+            self._snapshot = None
+            return Verdict(WAIT)
+        if not self._seen_motion:
+            return Verdict(WAIT)
+
+        # 门二：帧差回落到静止门限以下才开始计时
+        if frame.motion >= self.motion_off:
+            self._still_since = None
+            self._snapshot = None
+            return Verdict(WAIT)
+
+        colors = tuple(r.color for r in frame.readings)
+        if self._still_since is None:
+            self._still_since = t
+            self._snapshot = frame.readings
+        elif colors != tuple(r.color for r in self._snapshot):
+            # 帧差停了但读数还在变：转盘在爬行，或者物料正在进出区域。重新计时。
+            self._still_since = t
+            self._snapshot = frame.readings
+
+        if t - self._still_since < self.hold_s - 1e-9:
+            return Verdict(WAIT)
+
+        # 停稳确认。读数取静止段第一帧那一份（见模块说明）
+        by_index = {region.index: region for region in self.regions}
+        missing = tuple(
+            r.index for r in self._snapshot
+            if not self.presence.ok(r, by_index.get(r.index, self.regions[0]))
+        ) if self.regions else tuple(r.index for r in self._snapshot)
+        if missing:
+            return Verdict(INCOMPLETE, missing=missing)
+        return Verdict(OK, colors=tuple(r.color for r in self._snapshot))
 
 
-def make_strategy(cfg, pick_point, material_radius_mm):
-    """按配置造一个判定器；配置不合法时抛 ValueError（早暴露好过静默取错）。"""
+def make_judge(cfg, regions):
+    """按配置造一个判定器。``regions`` 是 ``RegionSpec`` 序列。"""
     cfg = cfg or {}
-    name = cfg.get("stop_strategy", "motion")
-    if name == "motion":
-        return SettleByMotion(
-            pick_point,
-            tol_mm=float(cfg.get("tol_mm", DEFAULT_TOL_MM)),
-            hold_s=float(cfg.get("hold_s", DEFAULT_HOLD_S)),
-            pick_tol_mm=float(cfg.get("pick_tol_mm", DEFAULT_PICK_TOL_MM)),
-        )
-    if name == "containment":
-        return SettleByContainment(
-            pick_point, material_radius_mm,
-            margin=float(cfg.get("containment_margin",
-                                 DEFAULT_CONTAINMENT_MARGIN)),
-        )
-    raise ValueError(
-        f"turntable.stop_strategy 只能是 motion 或 containment，收到 {name!r}")
-
-
-def blobs_in_mm(blobs_px, mm_per_px, origin_px=(0.0, 0.0)):
-    """把像素色块换成毫米色块（绕 ``origin_px`` 缩放）。
-
-    ``origin_px`` 是取料点在画面里的位置：转盘取料时相机固定悬停，取料点就是
-    画面中心附近的一个固定点，由标定给出。等距缩放即可，不需要旋转——颜色判定
-    只用到距离，方向由 ``pick_point`` 自己表达。
-    """
-    k = float(mm_per_px)
-    ox, oy = float(origin_px[0]), float(origin_px[1])
-    out = []
-    for b in blobs_px:
-        area = max(0.0, float(b.area))
-        r_mm = math.sqrt(area / math.pi) * k
-        out.append(BlobMm(color=int(b.color),
-                          center=((b.center[0] - ox) * k,
-                                  (b.center[1] - oy) * k),
-                          radius=r_mm))
-    return tuple(out)
+    return TurntableJudge(
+        regions,
+        make_presence(cfg),
+        motion_on=cfg.get("motion_on", DEFAULT_MOTION_ON),
+        motion_off=cfg.get("motion_off", DEFAULT_MOTION_OFF),
+        hold_s=cfg.get("hold_s", DEFAULT_HOLD_S))

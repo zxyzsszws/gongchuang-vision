@@ -1,12 +1,12 @@
 """sim 场景：纯合成的 perceive（不依赖相机/cv2 采集），供端到端联测与 CI。
 
-它按「东西相对相机光轴在哪」直接合成三件测量，不依赖电控的真值位姿——V2.2.0 的
-视觉不解位姿，也就不需要知道车在哪。
+它按「东西相对相机光轴在哪」直接合成三件测量，不依赖电控的真值位姿——视觉
+不解位姿，也就不需要知道车在哪。
 
 ## 三件测量各自合成什么
 
 - ``qr``：第 ``qr_at_frame`` 次调用之后返回固定码；
-- ``turntable``：转盘按 ``omega01`` 匀速转动，工位颜色固定；``stop_after_s``
+- ``turntable``：转盘按 ``omega01`` 匀速转动，三个工位各带一个颜色；``stop_after_s``
   之后停住，模拟赛场上「转一会儿就停一段时间」；
 - ``targets``：三个**共线、等距、等半径**的同心圆靶（像素域），中间那个是
   circle sys 的原点。
@@ -24,35 +24,39 @@
 像素换算：``u = cx − X/k``、``v = cy + Y/k``（X 朝画面左所以 u 减，Y 朝画面下
 所以 v 加）。
 
-## 转盘为什么会正好停在取料点
+## 转盘为什么会正好停在三个区域上
 
-赛场上的转盘是间歇机构：它转到位才停，停下时总有一个工位正对取料点。合成场景
-照这个事实建模——起点角度由 ``stop_angle01 - omega01 * stop_after_s`` 反推，于是
-停机那一刻角度恰好是 ``stop_angle01``（缺省 0），0 号工位正好落在取料点上。
+赛场上的转盘是间歇机构：它转到位才停，停下时三个物料正好落在 1、2、3 号区域。
+合成场景照这个事实建模——每个工位绕转盘中心转，**半径与相位按「停机那一刻
+正好落在自己的区域上」反推**，于是停机时三个区域各有一个物料。
 
-这样「停稳判定」测的是真实情形：先转一阵，停住，然后被认出来；而不是一开始就
-静止，让判定器白捡一个结果。
-
-## 坐标系约定
-
-三个圆的圆心用**毫米**给出（``circle_origin_mm``，相对相机光轴），再按
-``mm_per_px`` 折算成像素。转盘色块同理，用毫米给出（相对光轴），因为颜色判定
-只用到距离。
+三个区域在画面里并不等距（相机斜着看，近大远小），所以每个工位用各自的半径：
+刚体转动、但半径不同，这正是透视下的真实样子。
 """
 import math
 import random
 
+from ..algorithms.color_detect import region_specs
 from ..algorithms.ring_detect import TargetObs
-from ..algorithms.types import Blob, TurntableFrame
-from ..algorithms.turntable import blobs_in_mm
+from ..algorithms.types import Blob, RegionReading, TurntableFrame
 
 QR_TEXT = "452+321+254+312"
 
-# 物料直径（mm）。赛题物料是直径约 50mm 的圆柱，取 50 作为缺省。
-MATERIAL_DIAMETER_MM = 50.0
+# 物料在画面里的半径（像素）。实测杯子约 90px，比区域半径（85px）略大——
+# 与真实现场一致：「整个物料都在圆里」判不出来，只能判「圆里大部分是它」。
+MATERIAL_RADIUS_PX = 90.0
 
 # 合成画面的尺寸（与 config/default.yaml 的 camera 段一致）
 FRAME_W, FRAME_H = 640, 480
+
+# 没给区域时用的缺省（与 config/default.yaml 的 turntable.regions 一致）
+DEFAULT_REGIONS = ((770.0, 644.0, 85.0), (495.0, 231.0, 85.0),
+                   (997.0, 205.0, 85.0))
+
+# 合成帧差：转着 3.0、停着 0.3。真实帧差要现场标定，这里只要能把「转」与
+# 「停」分开、并且落在判定器的两个门限（motion_on / motion_off）两侧即可。
+MOTION_MOVING = 3.0
+MOTION_STILL = 0.3
 
 
 class SimScene:
@@ -65,27 +69,46 @@ class SimScene:
 
     KEYS = ("qr", "turntable", "targets")
 
-    def __init__(self, qr_at_frame=3, jitter_mm=0.3, seed=42,
+    def __init__(self, qr_at_frame=3, jitter_px=0.3, seed=42,
                  station_colors=(4, 5, 2), omega01=600, angle01=0,
-                 station_radius_mm=150.0, stop_after_s=None, stop_angle01=0,
+                 stop_after_s=None, stop_angle01=0, regions=None,
+                 material_radius_px=MATERIAL_RADIUS_PX,
                  circle_origin_mm=(0.0, 0.0), circle_yaw_deg=0.0,
                  circle_spacing_mm=200.0, circle_radius_mm=60.0,
                  circle_rings=4, mm_per_px=1.0, camera_height_mm=600.0):
         self._qr_at = qr_at_frame
-        self._sigma = jitter_mm
+        self._sigma = float(jitter_px)
         self._rng = random.Random(seed)
         self._qr_calls = 0
         self.station_colors = list(station_colors)
         self.omega01 = float(omega01)          # 0.1°/s
-        self.station_radius_mm = float(station_radius_mm)
         self.stop_after_s = stop_after_s       # None = 一直转
-        # 转盘圆心放在光轴一侧，于是「角度为 0 的工位」正好落在光轴（取料点）上
-        self.center = (-self.station_radius_mm, 0.0)
+        self.material_radius_px = float(material_radius_px)
+
+        # 三个区域与转盘中心（缺省取三个区域圆心的平均）
+        if regions is None:
+            regions = DEFAULT_REGIONS
+        self.regions = region_specs(
+            [list(r) if not isinstance(r, dict) else r for r in regions])
+        self.center = (sum(r.center[0] for r in self.regions) / len(self.regions),
+                       sum(r.center[1] for r in self.regions) / len(self.regions))
+        # 每个工位：半径与相位按「停机时正好落在自己的区域上」反推
+        self._stop01 = float(stop_angle01)
+        self._rho, self._phase = [], []
+        for region in self.regions:
+            dx = region.center[0] - self.center[0]
+            dy = region.center[1] - self.center[1]
+            self._rho.append(math.hypot(dx, dy))
+            # 画面 y 朝下：逆时针（看上去）对应角度取负的 dy
+            self._phase.append(math.atan2(-dy, dx) - math.radians(self._stop01 / 10.0))
+
         if stop_after_s is None:
             self._angle01 = float(angle01)
         else:
             # 反推起点，使停机时角度恰好是 stop_angle01
             self._angle01 = float(stop_angle01 - self.omega01 * stop_after_s)
+        self._angle_at_last_read = self._angle01
+
         # 三个圆：中间圆圆心（相对相机光轴，mm）；None = 画面里没有圆
         self.circle_origin_mm = circle_origin_mm
         self.circle_yaw_deg = float(circle_yaw_deg)
@@ -100,11 +123,12 @@ class SimScene:
         self.frame_size = lambda: (FRAME_W, FRAME_H)
         # 最近一次解出的二维码文本：只为调试叠加图显示，不参与任何判定
         self.last_qr_text = None
+        self.last_readings = ()
 
     # ---------- 内部 ----------
 
     def _jitter(self, preview=False):
-        """合成观测的高斯抖动。
+        """合成观测的高斯抖动（像素）。
 
         ``preview=True`` 时返回 0 且**不消耗随机序列**：调试叠加图只是为了看
         画面，不该改变被观察的那次运行。否则开着窗口跑出来的结果与关着窗口跑
@@ -115,10 +139,10 @@ class SimScene:
         return self._rng.gauss(0.0, self._sigma)
 
     def _to_px(self, x_mm, y_mm, preview=False):
-        """地面毫米（X 画面左、Y 画面下，相对光轴）→ 像素。"""
+        """地面毫米（X 画面左、Y 画面下，相对光轴）→ 像素。抖动直接加在像素上。"""
         k = self.mm_per_px
-        u = FRAME_W / 2.0 - (float(x_mm) + self._jitter(preview)) / k
-        v = FRAME_H / 2.0 + (float(y_mm) + self._jitter(preview)) / k
+        u = FRAME_W / 2.0 - float(x_mm) / k - self._jitter(preview)
+        v = FRAME_H / 2.0 + float(y_mm) / k + self._jitter(preview)
         return (u, v)
 
     # ---------- perceive 三键 ----------
@@ -158,25 +182,56 @@ class SimScene:
         return min(obs, key=lambda t: math.hypot(t.center[0] - cx,
                                                 t.center[1] - cy))
 
-    def turntable(self, preview=False):
-        """转盘那一帧的色块（毫米，原点在相机光轴落点）与尺度。
+    def _station_px(self, k, preview=False):
+        """第 k 个工位此刻的像素位置（绕转盘中心，刚体转动）。"""
+        a = math.radians(self._angle01 / 10.0) + self._phase[k]
+        return (self.center[0] + self._rho[k] * math.cos(a) + self._jitter(preview),
+                self.center[1] - self._rho[k] * math.sin(a) + self._jitter(preview))
 
-        转盘停住后位置不再变化，「连续几帧不动」这条策略自然能判出停稳。
-        ``preview=True`` 同 ``ring``：不加抖动、不消耗随机序列。
+    def turntable(self, preview=False):
+        """三个区域此刻的读数与帧差。
+
+        返回 ``(readings, motion)``，与 ``VisionPerceive.turntable`` 同形。
+        ``preview=True`` 同 ``ring``：不加抖动、不消耗随机序列，也不推进帧差状态。
         """
-        out = []
-        r = self.station_radius_mm
-        for k, color in enumerate(self.station_colors):
-            ang01 = (self._angle01 + 1200 * k) % 3600
-            a = math.radians(ang01 / 10.0)
-            out.append(Blob(center=(self.center[0] + r * math.cos(a)
-                                    + self._jitter(preview),
-                                    self.center[1] + r * math.sin(a)
-                                    + self._jitter(preview)),
-                            area=math.pi * (MATERIAL_DIAMETER_MM / 2.0) ** 2,
-                            color=color))
-        # 合成场景里色块本来就在毫米域，换算比例取 1
-        return tuple(blobs_in_mm(out, 1.0, origin_px=(0.0, 0.0))), 1.0
+        readings = []
+        for region in self.regions:
+            best = None
+            for k in range(len(self.regions)):
+                if k >= len(self.station_colors):
+                    break
+                pos = self._station_px(k, preview)
+                d = math.hypot(pos[0] - region.center[0],
+                               pos[1] - region.center[1])
+                r_m, r_r = self.material_radius_px, region.radius
+                if d >= r_r + r_m:
+                    continue
+                full = min(1.0, (r_m / r_r) ** 2)
+                if d + r_m <= r_r:
+                    frac, inside = full, 1.0
+                else:
+                    t = (r_r + r_m - d) / (2.0 * r_m)      # 1 → 0
+                    frac, inside = full * t, t
+                if best is None or frac > best[1]:
+                    best = (k, frac, inside, pos)
+            if best is None:
+                readings.append(RegionReading(index=region.index))
+            else:
+                k, frac, inside, pos = best
+                readings.append(RegionReading(
+                    index=region.index, color=int(self.station_colors[k]),
+                    fraction=frac, runner_up=0, runner_up_fraction=0.0,
+                    blob_center=pos, inside_ratio=inside))
+
+        if preview:
+            motion = MOTION_STILL if self._angle01 == self._angle_at_last_read \
+                else MOTION_MOVING
+        else:
+            moving = self._angle01 != self._angle_at_last_read
+            self._angle_at_last_read = self._angle01
+            motion = MOTION_MOVING if moving else MOTION_STILL
+            self.last_readings = tuple(readings)
+        return tuple(readings), motion
 
     # ---------- 场景推进 ----------
 
@@ -198,9 +253,18 @@ class SimScene:
         self._angle01 = (self._angle01 + self.omega01 * eff) % 3600
 
     def frame(self):
-        """把当前转盘状态打成一帧 ``TurntableFrame``，供停稳判定使用。"""
-        blobs, _k = self.turntable()
-        return TurntableFrame(t=self.now, blobs=blobs)
+        """把当前转盘状态打成一帧 ``TurntableFrame``，供判定使用。"""
+        readings, motion = self.turntable()
+        return TurntableFrame(t=self.now, readings=readings, motion=motion)
+
+    def blobs_px(self, preview=True):
+        """各工位此刻的像素色块：只给调试叠加图用。"""
+        out = []
+        for k in range(min(len(self.regions), len(self.station_colors))):
+            out.append(Blob(center=self._station_px(k, preview),
+                            area=math.pi * self.material_radius_px ** 2,
+                            color=int(self.station_colors[k])))
+        return tuple(out)
 
     def __getitem__(self, key):
         return getattr(self, key)

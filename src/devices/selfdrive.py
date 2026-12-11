@@ -3,11 +3,11 @@
 ## 为什么需要它
 
 平时视觉是**按需应答**的：电控不问，它一句话都不说。现场调参时这很别扭——
-想看扫码准不准得等电控问一次，想看转盘取料点得等电控把臂悬停好再问，
+想看扫码准不准得等电控问一次，想看转盘三个区域判得对不对得等电控把臂悬停好再问，
 想看三圆位姿得等电控把车停稳再问。电控没接上或者没跑起来时，视觉就是一片安静，
 只能盯着日志猜。
 
-这一层把「谁来问」换成自己：选定一条任务（扫码 / 转盘取料点 / 三圆位姿），
+这一层把「谁来问」换成自己：选定一条任务（扫码 / 转盘三区域颜色 / 三圆位姿），
 视觉自己按固定间隔反复发请求、收结果、把结果打印出来，**一直重复到按 Ctrl-C**。
 
 ## 它不接串口
@@ -38,10 +38,10 @@ from ..core.protocol import (CMD_REQUEST, CMD_RESULT, STATUS_NAMES, ST_OK,
 TASK_NAMES = {TASK_SCAN: "scan", TASK_TURNTABLE: "turntable", TASK_ALIGN: "align"}
 NAME_TO_TASK = {v: k for k, v in TASK_NAMES.items()}
 
-TASK_LABELS = {TASK_SCAN: "扫码", TASK_TURNTABLE: "转盘取料点", TASK_ALIGN: "三圆位姿"}
+TASK_LABELS = {TASK_SCAN: "扫码", TASK_TURNTABLE: "转盘三区域颜色", TASK_ALIGN: "三圆位姿"}
 
 # 色号含义与 config/default.yaml 的 hsv_table 一致；0 表示认不出
-COLOR_NAMES = {0: "认不出", 1: "红", 2: "橙", 3: "蓝", 4: "绿", 5: "暗", 6: "青"}
+COLOR_NAMES = {0: "认不出", 1: "红", 2: "黄", 3: "蓝", 4: "绿", 5: "黑", 6: "浅蓝"}
 
 
 def parse_task(name):
@@ -67,7 +67,7 @@ def format_result(rec):
     if status != ST_OK:
         why = {
             TASK_SCAN: "没读到码，或码的内容不自洽",
-            TASK_TURNTABLE: "等到超时也没判出停稳（多半没外参，或转盘一直在转）",
+            TASK_TURNTABLE: "等到超时也没等到下一次停止（转盘一直在转，或一直没转）",
             TASK_ALIGN: "没认齐三个圆，或 h / focal_px 填错导致尺度对不上",
         }.get(task, "")
         return "%s → %s%s" % (head, STATUS_NAMES.get(status, status),
@@ -83,9 +83,14 @@ def format_result(rec):
         return ("%s → 成功 批1 色%s→靶%s | 批2 色%s→粗%s 暂%s | 校验=0x%02X" % (
             head, c1, r1, c2, r2, st, body[15]))
     if task == TASK_TURNTABLE:
-        color = body[0] if body else 0
-        return "%s → 成功 颜色=%d %s" % (head, color,
-                                       COLOR_NAMES.get(color, "未定义"))
+        colors = tuple(body[:3])
+        if len(colors) < 3:
+            return "%s → 成功，但正文只有 %d 字节（应为 3）" % (head, len(body))
+        return "%s → 成功 1号=%d %s | 2号=%d %s | 3号=%d %s" % (
+            head,
+            colors[0], COLOR_NAMES.get(colors[0], "未定义"),
+            colors[1], COLOR_NAMES.get(colors[1], "未定义"),
+            colors[2], COLOR_NAMES.get(colors[2], "未定义"))
     if task == TASK_ALIGN and len(body) >= 6:
         x_mm, y_mm, yaw01 = struct.unpack("<hhh", body[:6])
         return "%s → 成功 x=%dmm y=%dmm yaw=%.1f°" % (head, x_mm, y_mm,

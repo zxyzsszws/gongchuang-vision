@@ -1,41 +1,28 @@
-"""live/replay 视觉感知：相机帧 → 检测 → 三件测量结果（V2.2.0）。
+"""live/replay 视觉感知：相机帧 → 检测 → 三件测量结果。
 
 ## 只做三件事
 
-V2.2.0 里视觉不再主动上报任何东西，也不再解车身位姿。电控问什么就答什么：
+视觉不主动上报任何东西，也不解车身位姿。电控问什么就答什么：
 
 | 任务码 | 要什么 | 这一层提供什么 |
 |---|---|---|
 | 1 | 扫码 | ``qr()`` |
-| 2 | 转盘取料点的颜色 | ``turntable()``（一帧画面里的色块 + 停稳判定） |
+| 2 | 转盘三个区域此刻的颜色 | ``turntable()``（三个区域的读数 + 帧差） |
 | 3 | 车身位姿 | ``targets()``（画面里全部同心圆靶，像素域） |
 
-## 坐标系：只用到外参里的两个数
+## 任务 2 不需要毫米
 
-    pixel ──[scale_mm_per_px 或 高度/focal_px]──> 毫米
-
-V2.2.0 的像素换毫米**不需要平移与旋转**：
-
-- 图像原点 = **画面中心**（即光轴落点），像素偏移直接减 `(w/2, h/2)`；
-- 光轴在地面上的绝对位置由电控报来的 `l` 与 `α` 给出（任务码 3），不必从外参读；
-- 相机随臂转过的角度也是 `α`，同样不必从外参读。
-
-所以外参文件里 `tx_mm` / `ty_mm` / `rot_deg` 在当前实现中**不参与计算**。真正起
-作用的是两项：转盘那条路用 `scale_mm_per_px`；对准那条路优先用主圆外圈实测，
-外圈量不到时用 `focal_px` 配合请求里的相机高度现算——**高度会随升降变化，所以
-尺度不能是一个固定值**。
+三个区域是画在**画面**上的固定圆，颜色判定只看圆里的像素，所以任务 2 整条路
+都在像素域，不再依赖相机外参。外参里真正起作用的只剩 ``focal_px``——任务 3
+用它按相机高度预测圆的像素半径并校验尺度。
 
 ## 无外参时的行为
 
 | 任务 | 无外参时 | 为什么 |
 |---|---|---|
 | 1 扫码 | 正常 | 扫码与尺度无关 |
-| 2 转盘颜色 | 回 `ST_NOT_READY` | 转盘上没有已知尺寸物，尺度只能来自外参 |
+| 2 转盘颜色 | 正常 | 区域是像素域的圆，不涉及尺度 |
 | 3 车身位姿 | 回 `ST_NOT_READY` | 认三个圆要靠 `focal_px` 预测像素半径并校验尺度，没有它就无从下手 |
-
-所以外参不是「不填就不许跑」，而是「转盘那条路和兜底尺度要用它」。没有外参时
-宁可回「没准备好」，也不拿一个凭空假设的 mm/px 去算——那种结果大小全错、形状
-与方向却正常，电控照着挪只会越挪越偏，还不报错。
 
 ## 调试叠加图
 
@@ -47,9 +34,11 @@ V2.2.0 的像素换毫米**不需要平移与旋转**：
 当成真的同心圆检出，参数就越调越偏——这种错不会抛异常，只会让现场觉得「越调
 越奇怪」。
 """
-from ..algorithms.color_detect import detect_colors
+import cv2
+
+from ..algorithms.color_detect import (detect_colors, measure_regions,
+                                       region_specs)
 from ..algorithms.ring_detect import detect_targets, pick_main
-from ..algorithms.turntable import blobs_in_mm
 
 
 class VisionPerceive:
@@ -63,10 +52,18 @@ class VisionPerceive:
         self._calib = calib
         self._color_cfg = color_cfg or (cfg.get("color") or {})
         self._frame = None
+        self._frame_new = False
         self._targets_cache = None
         self._blobs_cache = None
         target_cfg = cfg.get("target") or {}
         self._target_cfg = target_cfg
+        # 任务 2 的三个区域（像素域）与帧差用的缩小尺寸
+        self._regions = region_specs((cfg.get("turntable") or {}).get("regions"))
+        self._motion_roi = (cfg.get("turntable") or {}).get("motion_roi")
+        self._prev_small = None
+        self._last_motion = 0.0
+        # 最近一次的区域读数：只为调试叠加图显示，不参与任何判定
+        self.last_readings = ()
         # 最近一次解出的二维码文本：只为调试叠加图显示，不参与任何判定
         self.last_qr_text = None
 
@@ -76,6 +73,7 @@ class VisionPerceive:
         """取最新帧；新帧才让检测缓存失效（ring/turntable 共享一次检出）。"""
         ok, img = self._cam.read()
         if ok and img is not None:
+            self._frame_new = img is not self._frame
             self._frame = img
             self._targets_cache = None
             self._blobs_cache = None
@@ -105,7 +103,8 @@ class VisionPerceive:
         """像素 → 毫米的**标定**尺度；没有外参时返回 ``None``。
 
         任务 3 的尺度来自三个圆的实测半径（见 ``circle_pose``），不用这个值；
-        转盘取料时画面里没有已知尺寸物，只能用标定值。
+        任务 2 已经整条路都在像素域，也不依赖它。它现在只给调试叠加图与
+        标定工具用。
 
         没有外参时返回 ``None`` 而不是 1.0：凭空假设的尺度会让毫米坐标大小全错，
         而形状与方向都正常——电控照着挪会越挪越偏，且不报错。调用方据此回
@@ -155,6 +154,11 @@ class VisionPerceive:
     def has_extrinsics(self) -> bool:
         return self._calib is not None
 
+    @property
+    def regions(self):
+        """任务 2 的三个区域（像素域）。叠加图照着画的就是这一份。"""
+        return self._regions
+
     def targets(self):
         """画面里**全部**同心圆靶（像素域观测），按外圈半径从大到小。
 
@@ -179,26 +183,49 @@ class VisionPerceive:
                          min_rings=int(self._target_cfg.get("min_rings", 2)))
 
     def turntable(self):
-        """转盘那一帧的色块，已换到以画面中心为原点的毫米坐标。
+        """转盘那一帧：三个区域此刻的读数 + 这一帧相对上一帧的帧差。
 
-        返回 ``(blobs_mm, mm_per_px)``。转盘上没有已知尺寸的参考物，尺度**只能**
-        来自相机外参，所以没有外参时返回 ``(None, None)``：此时给出的毫米坐标
-        大小全错，而停稳判定与「离取料点多远」都依赖它。相机没帧时同样返回
-        ``(None, None)``。
+        返回 ``(readings, motion)``；相机没帧时返回 ``None``。
 
-        停稳判定与颜色选择在 ``algorithms/turntable.py``，这一层只提供数据——
-        判定策略要能按配置切换，把它写进设备层会让两种策略共享一堆隐藏状态。
+        **不需要毫米尺度**：区域是画在画面上的固定圆，颜色判定只看圆里的像素，
+        所以任务 2 不再依赖相机外参——没有外参也能答。
+
+        帧差只看画面变没变，与颜色分割无关：认不出某个物料的颜色时，它照样
+        知道转盘在不在转。``turntable.motion_roi`` 配了 ``[x1, y1, x2, y2]``
+        就只算那块区域（转盘），把机械臂之类的无关运动排除在外。
         """
-        k = self.mm_per_px
-        if k is None:
-            return None, None
         img = self._read()
         if img is None:
-            return None, None
-        blobs = self._detect_blobs()
-        size = self.frame_size()
-        center_px = (size[0] / 2.0, size[1] / 2.0)
-        return blobs_in_mm(blobs, k, origin_px=center_px), k
+            return None
+        readings = measure_regions(img, self._regions,
+                                   self._color_cfg.get("hsv_table") or {})
+        self.last_readings = readings      # 只给叠加图显示，不影响返回值
+        return readings, self._motion(img)
+
+    def _motion(self, img):
+        """这一帧相对上一帧的平均绝对差（灰度、缩小后算，省时间）。
+
+        相机没给出新帧时返回上一次的帧差：把「同一帧重复读」当成 0 会让转盘
+        看起来一直停着，等于白捡一个停止事件。
+        """
+        if not self._frame_new:
+            return self._last_motion
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        roi = self._motion_roi
+        if roi:
+            x1, y1, x2, y2 = (int(v) for v in roi)
+            gray = gray[max(0, y1):max(0, y2), max(0, x1):max(0, x2)]
+        if gray.size == 0:
+            return self._last_motion
+        small = cv2.resize(gray, (400, 325), interpolation=cv2.INTER_AREA)
+        if self._prev_small is None or self._prev_small.shape != small.shape:
+            self._prev_small = small
+            self._last_motion = 0.0
+            return 0.0
+        diff = float(cv2.absdiff(small, self._prev_small).mean())
+        self._prev_small = small
+        self._last_motion = diff
+        return diff
 
     def __getitem__(self, key):
         return getattr(self, key)
@@ -228,4 +255,7 @@ class VisionPerceive:
                 img,
                 self._color_cfg.get("hsv_table") or {},
                 float(self._color_cfg.get("min_area", 200.0)))
+        # 区域读数按「这一帧」重算一遍：叠加图画的是新帧，读数不能是上一帧的
+        self.last_readings = measure_regions(
+            img, self._regions, self._color_cfg.get("hsv_table") or {})
         return img, list(self._targets_cache), tuple(self._blobs_cache)

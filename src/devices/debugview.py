@@ -3,7 +3,7 @@
 ## 为什么要单独一层
 
 调参最费时间的不是改 yaml，而是「改完不知道画面里到底发生了什么」：主圆有
-没有被检出、圈数够不够、色块面积够不够、取料点离物料多远。这些量都只在检测
+没有被检出、圈数够不够、色块面积够不够、三个区域此刻各认出了什么颜色。这些量都只在检测
 内部短暂存在，日志里看不到，于是只能靠猜。这一层把它们直接画回画面上。
 
 ## 它不改任何行为
@@ -21,7 +21,7 @@
 
 OpenCV 的 Hershey 字体只有 ASCII 字形，``putText`` 画中文会变成一串问号；用
 PIL 配中文字体又要在 Jetson 上依赖系统字体，现场容易因为缺字体变成方框。所以
-叠加图上只用短英文标签（``MAIN`` / ``PICK`` / ``r=`` / ``n=``），中文说明写在
+叠加图上只用短英文标签（``MAIN`` / ``R1`` / ``r=`` / ``n=``），中文说明写在
 README。
 
 ## sim 模式也能看
@@ -37,9 +37,8 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from ..algorithms.color_detect import region_specs
 from ..algorithms.ring_detect import pick_main
-from ..algorithms.turntable import blobs_in_mm
-from ..algorithms.types import Blob
 
 # ---------- 叠加图配色（BGR） ----------
 WHITE = (245, 245, 245)
@@ -50,14 +49,14 @@ YELLOW = (60, 220, 255)
 RED = (60, 60, 240)
 MAGENTA = (230, 60, 230)
 
-# 色号与 hsv_table 的语义一致：1 红、2 橙、3 蓝、4 绿、5 暗、6 青
+# 色号与 hsv_table 的语义一致：1 红、2 黄、3 蓝、4 绿、5 黑、6 浅蓝
 BLOB_COLORS = {
     1: (60, 60, 240),
-    2: (60, 160, 250),
+    2: (60, 200, 250),
     3: (250, 120, 60),
     4: (60, 220, 60),
     5: (200, 200, 200),
-    6: (230, 60, 230),
+    6: (230, 200, 60),
 }
 
 
@@ -72,12 +71,11 @@ class PreviewData:
     targets: list = field(default_factory=list)
     main: object = None                  # 被选中的主圆 TargetObs
     blobs_px: tuple = ()                 # color_detect 的原始输出
-    blobs_mm: tuple = ()                 # 换到毫米后的色块（没有尺度时为空）
+    regions: tuple = ()                  # 任务 2 的三个区域 RegionSpec
+    readings: tuple = ()                 # 三个区域此刻的读数 RegionReading
     mm_per_px: float | None = None
     focal_px: float | None = None
     frame_size: tuple = (0, 0)
-    pick_point_mm: tuple = (0.0, 0.0)
-    boundary_radius_mm: float | None = None
     qr_text: str | None = None
     hud: list = field(default_factory=list)
     # 最近一次三圆位姿的完整过程（--trace 打开时才有），只用来画，不改任何判定
@@ -205,37 +203,32 @@ def draw(img, data: PreviewData, avoid=None):
         if data.mm_per_px:
             label += " (%+.0f,%+.0f)mm" % (dx * data.mm_per_px,
                                            dy * data.mm_per_px)
-        # 放在圆的上方：下方常是取料点与色块，标签叠在一起就都看不清了
+        # 放在圆的上方：下方常是任务 2 的区域与色块，标签叠在一起就都看不清了
         _text(img, label, (c[0] - r, c[1] - r - 8), GREEN, 0.42, avoid=avoid)
 
-    # 取料点与边界圆
-    k = data.mm_per_px
-    pick = data.pick_point_mm
-    if k:
-        pc = (int(round(cx + pick[0] / k)), int(round(cy + pick[1] / k)))
-    else:
-        pc = (int(round(cx)), int(round(cy)))
-    cv2.drawMarker(img, pc, YELLOW, cv2.MARKER_TILTED_CROSS, 14, 2, cv2.LINE_AA)
-    _text(img, "PICK", (pc[0] + 8, pc[1] - 8), YELLOW, 0.40)
-    if k and data.boundary_radius_mm:
-        cv2.circle(img, pc, max(1, int(round(data.boundary_radius_mm / k))),
-                   YELLOW, 1, cv2.LINE_AA)
+    # 任务 2 的三个区域：圆 + 区域号 + 此刻认出的颜色与占比
+    by_index = {r.index: r for r in data.readings}
+    for region in data.regions:
+        c = (int(round(region.center[0])), int(round(region.center[1])))
+        r = max(1, int(round(region.radius)))
+        reading = by_index.get(region.index)
+        ok = reading is not None and reading.color > 0
+        col = BLOB_COLORS.get(reading.color, WHITE) if ok else DIM
+        cv2.circle(img, c, r, col, 2, cv2.LINE_AA)
+        label = "R%d" % region.index
+        if ok:
+            label += " c%d %.2f" % (reading.color, reading.fraction)
+        else:
+            label += " -"
+        _text(img, label, (c[0] - r, c[1] - r - 6), col, 0.42, avoid=avoid)
 
-    # 色块：按色号上色，圈上只标色号。
-    # 距离与半径写在左上角面板里（最近的那个），不逐个画在圈下面：工位间距只有
-    # 百来像素，而 "c5 d=120mm" 就要占掉九十多，三个一画必然叠成一串。
-    nearest = None
-    if data.blobs_mm:
-        nearest = min(range(len(data.blobs_mm)),
-                      key=lambda j: data.blobs_mm[j].distance_to(pick))
-    for i, b in enumerate(data.blobs_px):
+    # 色块：按色号上色，圈上只标色号
+    for b in data.blobs_px:
         c = (int(round(b.center[0])), int(round(b.center[1])))
         col = BLOB_COLORS.get(int(b.color), MAGENTA)
         rr = max(1, int(round(math.sqrt(max(float(b.area), 0.0) / math.pi))))
-        cv2.circle(img, c, rr, col, 2, cv2.LINE_AA)
+        cv2.circle(img, c, rr, col, 1, cv2.LINE_AA)
         label = "c%d" % int(b.color)
-        if i == nearest:
-            label += " PICK"      # 这就是被选中的那个物料
         lw = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.40, 1)[0][0]
         _text(img, label, (c[0] - lw // 2, c[1] + rr + 14), col, 0.40,
               avoid=avoid)
@@ -334,13 +327,12 @@ def hud_lines(cfg, data: PreviewData, fsm=None, fps=0.0):
     else:
         lines.append("MAIN none  targets=%d" % len(data.targets))
 
-    if data.blobs_mm:
-        near = min(data.blobs_mm, key=lambda b: b.distance_to(data.pick_point_mm))
-        lines.append("blobs=%d nearest c%d d=%.1fmm r=%.1fmm" % (
-            len(data.blobs_mm), near.color,
-            near.distance_to(data.pick_point_mm), near.radius))
+    if data.readings:
+        parts = ["R%d:c%d/%.2f" % (r.index, r.color, r.fraction)
+                 for r in data.readings]
+        lines.append("regions " + " ".join(parts))
     else:
-        lines.append("blobs=%d" % len(data.blobs_px))
+        lines.append("regions none")
 
     if data.qr_text:
         lines.append("qr=%s" % data.qr_text)
@@ -360,15 +352,12 @@ def hud_lines(cfg, data: PreviewData, fsm=None, fps=0.0):
 # ---------- 从感知层取数 ----------
 
 
-def _turntable_params(cfg):
-    """取料点（mm，相对光轴）与边界圆半径（只在 containment 策略下有）。"""
-    tt = cfg.get("turntable") or {}
-    pick = tuple(tt.get("pick_point_mm") or (0.0, 0.0))
-    boundary = None
-    if str(tt.get("stop_strategy", "motion")) == "containment":
-        boundary = (float(tt.get("material_radius_mm", 25.0))
-                    * float(tt.get("containment_margin", 1.15)))
-    return pick, boundary
+def _turntable_regions(cfg):
+    """任务 2 的三个区域（像素域）。配置没写就返回空，画的时候自然不画。"""
+    try:
+        return region_specs((cfg.get("turntable") or {}).get("regions"))
+    except (ValueError, TypeError, IndexError):
+        return ()
 
 
 def _blank_canvas(size):
@@ -392,16 +381,16 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False):
     size = (w, h)
     cx, cy = w / 2.0, h / 2.0
     k = getattr(perceive, "mm_per_px", None)
-    pick, boundary = _turntable_params(cfg)
-    blobs_mm = blobs_in_mm(blobs_px, k, origin_px=(cx, cy)) if k else ()
     min_rings = int((cfg.get("target") or {}).get("min_rings", 2))
     main = pick_main(targets, (cx, cy), min_rings=min_rings) if targets else None
 
     data = PreviewData(canvas=canvas, targets=list(targets), main=main,
-                       blobs_px=tuple(blobs_px), blobs_mm=tuple(blobs_mm),
+                       blobs_px=tuple(blobs_px),
+                       regions=tuple(getattr(perceive, "regions", ()) or ()),
+                       readings=tuple(getattr(perceive, "last_readings",
+                                               ()) or ()),
                        mm_per_px=k, focal_px=getattr(perceive, "focal_px", None),
-                       frame_size=size, pick_point_mm=pick,
-                       boundary_radius_mm=boundary,
+                       frame_size=size,
                        qr_text=getattr(perceive, "last_qr_text", None),
                        pose=getattr(fsm, "last_pose", None) if show_pose
                        else None)
@@ -434,23 +423,19 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False):
 
     obs = _scene_call(scene, "targets")
     targets = list(obs) if obs else []
-    blobs_mm, k = _scene_call(scene, "turntable")
-    k = float(k or 1.0)
+    readings, _motion = _scene_call(scene, "turntable")
     cx, cy = size[0] / 2.0, size[1] / 2.0
-    blobs_px = tuple(
-        Blob(center=(cx + b.center[0] / k, cy + b.center[1] / k),
-             area=math.pi * (b.radius / k) ** 2, color=b.color)
-        for b in blobs_mm)
-    pick, boundary = _turntable_params(cfg)
     main = (min(targets, key=lambda t: math.hypot(t.center[0] - cx,
                                                   t.center[1] - cy))
             if targets else None)
 
     data = PreviewData(canvas=_blank_canvas(size), targets=targets, main=main,
-                       blobs_px=blobs_px, blobs_mm=tuple(blobs_mm),
-                       mm_per_px=k, focal_px=getattr(scene, "focal_px", None),
-                       frame_size=size, pick_point_mm=pick,
-                       boundary_radius_mm=boundary,
+                       blobs_px=tuple(getattr(scene, "blobs_px", lambda: ())()),
+                       regions=tuple(getattr(scene, "regions", ()) or ()),
+                       readings=tuple(readings or ()),
+                       mm_per_px=getattr(scene, "mm_per_px", None),
+                       focal_px=getattr(scene, "focal_px", None),
+                       frame_size=size,
                        qr_text=getattr(scene, "last_qr_text", None),
                        pose=getattr(fsm, "last_pose", None) if show_pose
                        else None)

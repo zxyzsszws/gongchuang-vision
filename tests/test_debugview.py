@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from src.algorithms.ring_detect import TargetObs
-from src.algorithms.types import Blob, BlobMm
+from src.algorithms.types import Blob, RegionReading, RegionSpec
 from src.devices import debugview as dv
 from src.devices.debugview import (DebugView, PreviewData, apply_params,
                                    data_from_perceive, data_from_scene, draw,
@@ -28,11 +28,16 @@ def _canvas(w=640, h=480):
     return np.full((h, w, 3), 60, np.uint8)
 
 
+def _regions():
+    return (RegionSpec(index=1, center=(120.0, 240.0), radius=40.0),
+            RegionSpec(index=2, center=(320.0, 240.0), radius=40.0),
+            RegionSpec(index=3, center=(520.0, 240.0), radius=40.0))
+
+
 def _data(**kw):
     base = dict(canvas=_canvas(), targets=[], main=None, blobs_px=(),
-                blobs_mm=(), mm_per_px=1.0, focal_px=600.0,
-                frame_size=(640, 480), pick_point_mm=(0.0, 0.0),
-                boundary_radius_mm=None, qr_text=None)
+                regions=(), readings=(), mm_per_px=1.0, focal_px=600.0,
+                frame_size=(640, 480), qr_text=None)
     base.update(kw)
     return PreviewData(**base)
 
@@ -41,7 +46,7 @@ def _data(**kw):
 
 
 def test_draw_leaves_untouched_pixels_alone():
-    """没有检出时，只有光轴与取料点两处标记，画面其余部分必须原样。
+    """没有检出时只有光轴一处标记，画面其余部分必须原样。
 
     这条守的是「叠加图不许画到不该画的地方」：曾经把主圆的绿圈画到原帧上，
     下一帧就被当成真的同心圆检出，参数越调越偏。
@@ -51,9 +56,9 @@ def test_draw_leaves_untouched_pixels_alone():
     draw(img, _data())
     changed = np.any(img != before, axis=2)
     ys, xs = np.nonzero(changed)
-    assert len(xs) > 0, "光轴与取料点标记应该画出来"
-    # 两处标记都在画面中心（取料点缺省 (0,0)），文字向右展开，故允许 80px 方框
-    assert np.all(np.abs(xs - 320) <= 80) and np.all(np.abs(ys - 240) <= 40)
+    assert len(xs) > 0, "光轴标记应该画出来"
+    # 光轴十字在画面中心，文字不画（没有检出）
+    assert np.all(np.abs(xs - 320) <= 12) and np.all(np.abs(ys - 240) <= 12)
 
 
 def test_draw_marks_the_main_ring():
@@ -65,12 +70,24 @@ def test_draw_marks_the_main_ring():
     assert np.any((patch[:, :, 1] > 150) & (patch[:, :, 2] < 120))
 
 
-def test_draw_shows_blob_colour_and_distance():
-    """色块标签要带色号与到取料点的距离——这正是调阈值时要看的东西。"""
+def test_draw_marks_the_three_regions():
+    """三个区域要画出来，并且认出的那个区域用它的颜色画。"""
     img = _canvas()
-    bm = BlobMm(color=1, center=(200.0, 0.0), radius=25.0)
+    readings = (RegionReading(index=1, color=1, fraction=0.8),
+                RegionReading(index=2),
+                RegionReading(index=3))
+    draw(img, _data(regions=_regions(), readings=readings))
+    # 1 号区域认出了红色：圆周上必须有红色像素
+    patch = img[240 - 45:240 + 45, 120 - 45:120 + 45]
+    assert np.any((patch[:, :, 2] > 200) & (patch[:, :, 1] < 120))
+    # 2 号区域没认出颜色：不能画成任何一种物料色
+    assert np.any(img[240 - 45:240 + 45, 320 - 45:320 + 45] != 60)
+
+
+def test_draw_shows_blob_colour():
+    img = _canvas()
     px = Blob(center=(520.0, 240.0), area=625 * 3.14159, color=1)
-    draw(img, _data(blobs_px=(px,), blobs_mm=(bm,), mm_per_px=1.0))
+    draw(img, _data(blobs_px=(px,)))
     assert np.any(img != 60), "色块圈或文字必须画出来"
 
 
@@ -252,13 +269,13 @@ def test_scene_preview_reports_the_scale_and_focal():
     assert data.focal_px == pytest.approx(600.0)
 
 
-def test_scene_preview_blobs_land_near_the_pick_point():
-    """转盘停在取料点时，最近的色块要落在取料点附近（叠加图上看就是「对上了」）。"""
+def test_scene_preview_shows_the_three_regions():
+    """停稳时三个区域各有一个物料，叠加图上要能看出来。"""
     scene = SimScene(station_colors=(4, 5, 2), stop_after_s=0.0, stop_angle01=0)
     data = data_from_scene(scene, _cfg())
-    assert data.blobs_mm, "转盘上三个工位都该有颜色"
-    near = min(data.blobs_mm, key=lambda b: b.distance_to(data.pick_point_mm))
-    assert near.distance_to(data.pick_point_mm) < 5.0
+    assert len(data.regions) == 3
+    assert [r.color for r in data.readings] == [4, 5, 2]
+    assert all(r.fraction > 0.25 for r in data.readings)
 
 
 def test_scene_preview_has_no_circle_when_scene_has_none():
@@ -364,7 +381,7 @@ def test_perceive_preview_reports_no_scale_without_calib():
     per = VisionPerceive(_Cam([_canvas()]), cfg, calib=None)
     data = data_from_perceive(per, cfg)
     assert data.mm_per_px is None
-    assert data.blobs_mm == ()
+    assert data.readings, "任务 2 不依赖外参，区域读数照样要有"
 
 
 # ---------- 窗口降级 ----------
@@ -411,7 +428,7 @@ def test_shipped_config_keeps_debug_view_off():
 
 def _pose_for_trace():
     from src.algorithms.circle_pose import solve_circle_pose
-    scene = SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0)
+    scene = SimScene(circle_origin_mm=(0.0, 0.0), jitter_px=0.0)
     targets = scene.targets() + [TargetObs((60.0, 60.0), 20.0, 3)]
     return solve_circle_pose(targets, (640, 480), r_mm=60.0, spacing_mm=200.0,
                              focal_px=600.0, camera_height_mm=600.0,

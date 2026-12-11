@@ -161,10 +161,13 @@ def test_format_scan_ok():
     assert "0x8F" in text
 
 
-def test_format_turntable_ok_names_the_color():
-    rec = {"index": 2, "task": TASK_TURNTABLE, "status": ST_OK, "body": b"\x04"}
+def test_format_turntable_ok_names_three_colours():
+    rec = {"index": 2, "task": TASK_TURNTABLE, "status": ST_OK,
+           "body": bytes((4, 5, 2))}
     text = format_result(rec)
-    assert "颜色=4" in text and "绿" in text
+    assert "1号=4" in text and "绿" in text
+    assert "2号=5" in text and "黑" in text
+    assert "3号=2" in text and "黄" in text
 
 
 def test_format_align_ok():

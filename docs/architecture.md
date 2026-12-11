@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph L3["算法层 src/algorithms/（纯函数，不碰 I/O）"]
         CPOSE["circle_pose<br/>predict_radius_px / filter_by_radius<br/>solve_circle_pose"]
-        TTALG["turntable<br/>make_strategy / SettleByMotion<br/>SettleByContainment / blobs_in_mm"]
+        TTALG["turntable<br/>make_judge / TurntableJudge<br/>FractionPresence / ContainmentPresence<br/>CentroidPresence"]
         RINGD["ring_detect<br/>detect_circles / cluster_concentric<br/>detect_dashed_targets<br/>detect_targets / pick_main"]
         OTHERS["color_detect / qr_decode / qr_parse<br/>geometry / types"]
     end
@@ -102,7 +102,7 @@ flowchart TB
     TT["_start_turntable / _poll_turntable"]
     POSE["_do_pose(msg, now)<br/>读 l、h 与 circle 段"]
     RPOSE["_reply_pose(pose, echo, now)"]
-    SETTLEF["_make_settle()"]
+    SETTLEF["_make_judge()<br/>区域、到位判据、帧差门限都从配置读"]
 
     STEP --> DRAIN
     STEP --> ADVJOB
@@ -182,16 +182,23 @@ flowchart TB
         S7 -->|是| S8 --> S9
     end
 
-    subgraph T2["任务码 2：转盘取料点颜色"]
-        T1["VisionPerceive.mm_per_px<br/>← CameraCalib.image_to_robot.scale"]
-        T2a{"有外参?"}
-        T3a["blobs_in_mm<br/>→ 毫米色块"]
-        T4a["返回 (None, None)<br/>→ ST_NOT_READY"]
-        T5a["SettleByMotion / SettleByContainment<br/>→ 颜色"]
-        T1 --> T2a
-        T2a -->|是| T3a
-        T2a -->|否| T4a
-        T3a --> T5a
+    subgraph T2["任务码 2：转盘三个区域的颜色"]
+        T1["VisionPerceive.turntable()<br/>→ (readings, motion)"]
+        T2a["measure_regions<br/>三个区域各是什么颜色、占比多少"]
+        T3a{"帧差 ≥ motion_on?"}
+        T3b{"帧差 < motion_off 持续 hold_s<br/>且读数不变?"}
+        T4a["到位判据检查三个区域<br/>fraction / containment / centroid"]
+        T5a{"三个区域都成立?"}
+        T6a["ST_OK + 三个颜色"]
+        T7a["ST_NOT_READY（颜色填 0）"]
+        T1 --> T2a --> T3a
+        T3a -->|是，见过运动| T3b
+        T3a -->|否，继续等| T1
+        T3b -->|是| T4a
+        T3b -->|否| T1
+        T4a --> T5a
+        T5a -->|是| T6a
+        T5a -->|否，有区域空着或认不出| T7a
     end
 ```
 
@@ -227,10 +234,10 @@ flowchart LR
     CFG --> C1["camera<br/>main_index / qr_index / qr_model_dir<br/>width / height / fps"]
     CFG --> C2["serial<br/>port / baudrate"]
     CFG --> C3["timing<br/>frame_interval_ms / scan_timeout_s<br/>turntable_timeout_s / max_bad_requests"]
-    CFG --> C4["sim<br/>jitter_mm / turntable_omega01<br/>turntable_stop_after_s"]
+    CFG --> C4["sim<br/>jitter_px / turntable_omega01<br/>turntable_stop_after_s"]
     CFG --> C5["target<br/>search_radius / min_rings<br/>min_circularity / min_fill / dedup_px"]
     CFG --> C10["circle<br/>r_mm / spacing_mm / radius_tol<br/>spacing_tol / collinear_tol_px / scale_tol<br/>diff_x / diff_y / diff_z"]
-    CFG --> C6["turntable<br/>stop_strategy / pick_point_mm<br/>material_radius_mm / tol_mm / hold_s"]
+    CFG --> C6["turntable<br/>regions / presence / min_fraction<br/>max_runner_up / min_inside_ratio<br/>motion_on / motion_off / hold_s / motion_roi"]
     CFG --> C7["color<br/>min_area / hsv_table"]
     CFG --> C8["camera_calib_file / log_dir<br/>replay_path / sim_images"]
     CFG --> C9["debug_view<br/>enabled / interval_ms<br/>trackbars / scale"]
@@ -240,7 +247,7 @@ flowchart LR
     C3 --> D3["MatchFSM._timeout_s / _due / _bad"]
     C4 --> D4["SimScene"]
     C5 --> D5["VisionPerceive._target_cfg → ring_detect"]
-    C6 --> D6["MatchFSM._make_settle → turntable.make_strategy"]
+    C6 --> D6["MatchFSM._make_judge → turntable.make_judge<br/>VisionPerceive._regions / _motion_roi"]
     C7 --> D7["VisionPerceive._color_cfg → color_detect"]
     C8 --> D8["main._build_live<br/>load_camera_calib / setup_logging"]
     C9 --> D9["main._debug_enabled → debugview.DebugView"]
@@ -253,8 +260,11 @@ flowchart LR
 flowchart LR
     CD["color_detect.detect_colors"]
     BL["Blob<br/>center(px) / area / color"]
-    BM["BlobMm<br/>center(mm) / radius / color"]
-    TF["TurntableFrame<br/>t / blobs"]
+    MR["color_detect.measure_regions"]
+    RS["RegionSpec<br/>index / center(px) / radius"]
+    RR["RegionReading<br/>index / color / fraction<br/>runner_up / blob_center / inside_ratio"]
+    TF["TurntableFrame<br/>t / readings / motion"]
+    VD["Verdict<br/>state / colors / missing"]
     RD["ring_detect.detect_targets"]
     TO["TargetObs<br/>center(px) / radius_px / ring_count"]
     AS["CirclePose<br/>x_mm / y_mm / yaw_deg / status / grade"]
@@ -265,15 +275,17 @@ flowchart LR
     FR["Frame<br/>seq / cmd_id / data"]
 
     CD -->|产出| BL
-    BL -->|"blobs_in_mm(k)"| BM
-    BM -->|"装进"| TF
+    RS -->|"区域画在哪"| MR
+    MR -->|产出| RR
+    RR -->|"装进"| TF
+    TF -->|"TurntableJudge.feed"| VD
+    VD -->|"OK 时 bytes(colors)，6 字节"| FR
     RD -->|产出| TO
     QRP -->|产出| TPR
     TPR -->|"build_task_plan"| TP
     TP -->|"to_bytes()，16 字节"| FR
     AS -->|"_reply_pose 打包"| FR
     FR -->|"encode / decode_frame"| WIRE[("串口字节流")]
-    CC -->|"scale，任务 2"| BM
     CC -->|"focal_px，任务 3 预测半径与校验尺度"| AS
 ```
 
@@ -331,7 +343,7 @@ flowchart LR
         DP["data_from_perceive<br/>→ PreviewData"]
         DS["data_from_scene<br/>→ PreviewData"]
         HUD["hud_lines<br/>mm/px / focal_px / 偏移 / 阈值 / 计数"]
-        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 取料点 / 色块"]
+        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块"]
         PANEL["draw_hud<br/>左上角半透明面板"]
     end
 

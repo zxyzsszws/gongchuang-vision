@@ -62,7 +62,7 @@ RETIRED_CMDS = frozenset({0x0001, 0x0002, 0x0003, 0x0004, 0x0005,
 
 # ---------- 任务码（对应文档「表 1-6 任务码一览」） ----------
 TASK_SCAN = 1           # 扫码，取 16 字节任务计划
-TASK_TURNTABLE = 2      # 转盘上此刻停在取料点的是哪个颜色
+TASK_TURNTABLE = 2      # 转盘上 1、2、3 号区域此刻各是哪个颜色
 TASK_ALIGN = 3          # 由三个共线圆解出车身在 circle sys 里的 (x, y) 与 yaw
 
 TASKS = (TASK_SCAN, TASK_TURNTABLE, TASK_ALIGN)
@@ -77,7 +77,7 @@ REQ_LEN = {
 # 结果的数据段长度（含 echo_seq、任务码、状态那 3 字节）。文档「表 1-6」。
 RES_LEN = {
     TASK_SCAN: 19,          # 3 + 16 字节任务计划
-    TASK_TURNTABLE: 4,      # 3 + 颜色 1 字节
+    TASK_TURNTABLE: 6,      # 3 + 三个区域的颜色各 1 字节
     TASK_ALIGN: 9,          # 3 + x(2) + y(2) + yaw(2)
 }
 

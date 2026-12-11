@@ -3,7 +3,7 @@
 V2.2.0 里电控向视觉要三样东西，都要**主动发请求**，视觉才作答：
 
 1. 扫码（任务 1）—— 开赛时问一次，拿到 16 字节任务计划；
-2. 转盘取料点的颜色（任务 2）—— 到原料区把臂悬停好之后问，视觉等转盘停稳再答；
+2. 转盘三个区域的颜色（任务 2）—— 到原料区把臂悬停好之后问，视觉等转盘下一次停止再答；
 3. 车身位姿（任务 3）—— 车停稳后问，拿到 body 在 circle sys 里的 (x, y) 与 yaw。
 
 没有周期上报，也没有 done：电控收到结果就完事，还需要就再发一次请求。
@@ -77,7 +77,7 @@ class MockMcu:
         # 收到的结果
         self.received = []        # [(cmd_id, data), ...]
         self.plan = None          # 任务 1 的 16 字节
-        self.colors = []          # 任务 2 的颜色（按到达顺序）
+        self.colors = []          # 任务 2 的三个区域颜色（按到达顺序）
         self.statuses = []        # [(task, status), ...] 含失败回执
         self.gave_up = []         # 重试用尽的任务码
         self.poses = []           # 任务 3 的 {x_mm, y_mm, yaw_deg, echo}
@@ -119,7 +119,7 @@ class MockMcu:
         if task == TASK_SCAN:
             self.plan = body
         elif task == TASK_TURNTABLE and body:
-            self.colors.append(body[0])
+            self.colors.append(tuple(body[:3]))
         elif task == TASK_ALIGN and len(body) >= 6:
             x_mm, y_mm, yaw01 = struct.unpack("<hhh", body[:6])
             self.poses.append({"x_mm": x_mm, "y_mm": y_mm,
@@ -165,7 +165,7 @@ class MockMcu:
         return self._request(TASK_SCAN, b"", now)
 
     def request_turntable(self, now=0.0):
-        """任务 2：问取料点是哪个颜色。"""
+        """任务 2：问转盘 1、2、3 号区域此刻各是什么颜色。"""
         return self._request(TASK_TURNTABLE, b"", now)
 
     def request_align(self, now=0.0, l_mm=None, height_mm=None):

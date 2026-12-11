@@ -169,13 +169,13 @@ def test_pose_result_is_parsed_as_x_y_and_yaw():
                            "echo": seq}
 
 
-def test_turntable_colour_is_recorded():
+def test_turntable_colours_are_recorded():
     m = MockMcu()
     seq = m.request_turntable(now=0.0)
     _drain(m)
-    m.send(_result(echo=seq, task=TASK_TURNTABLE, body=bytes((5,))))
+    m.send(_result(echo=seq, task=TASK_TURNTABLE, body=bytes((4, 5, 2))))
     m.tick(0.05)
-    assert m.colors == [5]
+    assert m.colors == [(4, 5, 2)], "三个区域的颜色按 1、2、3 号顺序原样记下"
 
 
 def test_truncated_result_is_ignored_not_crashed():

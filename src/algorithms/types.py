@@ -1,7 +1,8 @@
-"""视觉侧的领域数据类型（V2.2.0）。
+"""视觉侧的领域数据类型。
 
-视觉只回答三件事：任务计划、取料点的颜色、车身相对三个圆构成的坐标系在哪。
-因此这里的类型只承载这三件事的输入输出，不再有「三个共线靶 → 位姿」那一套。
+视觉只回答三件事：任务计划、转盘三个区域此刻各是什么颜色、车身相对三个圆构成
+的坐标系在哪。因此这里的类型只承载这三件事的输入输出，不再有「三个共线靶 →
+位姿」那一套。
 """
 from dataclasses import dataclass
 
@@ -29,37 +30,64 @@ class Blob:
 
 
 @dataclass(frozen=True)
-class BlobMm:
-    """一个颜色块换到毫米之后的样子（毫米域）。
+class RegionSpec:
+    """转盘上的一个固定区域（像素域）。
 
-    ``radius`` 是**等效圆半径**：用面积换算，`r = sqrt(A/π)`。圆形物料这样换算
-    与直接用最小外接圆一致；物料被画面边缘切掉一块时会偏小，但那属于测量缺陷，
-    宁可让判定不通过（不报颜色），也不要去补一个猜出来的半径。
+    区域画在**画面**上而不是转盘上：取料时相机悬停不动，所以「1 号区域」永远是
+    画面里同一个圆。转盘停下时三个区域各有一个物料，视觉按 ``index`` 的顺序
+    把颜色报给电控。
     """
 
-    color: int
-    center: tuple          # (x, y)，毫米，坐标系由调用方约定
-    radius: float
+    index: int
+    center: tuple          # (x, y)，像素
+    radius: float          # 像素
 
-    def distance_to(self, point):
-        dx = self.center[0] - point[0]
-        dy = self.center[1] - point[1]
-        return (dx * dx + dy * dy) ** 0.5
+    def contains(self, point):
+        dx = point[0] - self.center[0]
+        dy = point[1] - self.center[1]
+        return dx * dx + dy * dy <= self.radius * self.radius
+
+
+@dataclass(frozen=True)
+class RegionReading:
+    """一个区域此刻的读数（像素域，与 ``RegionSpec`` 一一对应）。
+
+    ``fraction`` 是**圆内**该色像素占整个圆面积的比例；``inside_ratio`` 是该色
+    最大连通块落在圆内的比例。两者回答的是不同的问题——前者「圆里装了多少」，
+    后者「这块物料是不是整个都在圆里」——到位判据按需挑一个用，见
+    ``algorithms/turntable.py``。
+
+    ``color`` 为 0 表示圆里没认出任何颜色：绝不能拿它当「空位」报出去。
+    """
+
+    index: int
+    color: int = 0
+    fraction: float = 0.0
+    runner_up: int = 0
+    runner_up_fraction: float = 0.0
+    blob_center: tuple = (0.0, 0.0)
+    inside_ratio: float = 0.0
 
 
 @dataclass(frozen=True)
 class TurntableFrame:
-    """转盘的一帧观测，供停稳判定使用（毫米域）。
+    """转盘的一帧观测，供「刚刚停止」判定使用。
 
-    ``t`` 是该帧的时刻（秒），停稳判定要靠它算「已经多久没动」。同一帧可以来自
-    相机，也可以来自合成场景；判定策略只认这个结构，不关心数据来源。
+    ``motion`` 是这一帧相对上一帧的**帧差**（与颜色分割无关）：转盘在转时它大，
+    停住时只剩传感器噪声。``readings`` 按区域号排好，判定只认这个结构，不关心
+    数据来自相机还是合成场景。
     """
 
     t: float
-    blobs: tuple           # tuple[BlobMm, ...]
+    readings: tuple        # tuple[RegionReading, ...]
+    motion: float = 0.0
 
     def __len__(self):
-        return len(self.blobs)
+        return len(self.readings)
+
+    def colors(self):
+        """各区域此刻的主导色号（0 = 没认出来）。"""
+        return tuple(r.color for r in self.readings)
 
 
 @dataclass(frozen=True)
