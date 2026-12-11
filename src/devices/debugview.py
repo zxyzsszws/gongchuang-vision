@@ -17,12 +17,26 @@
 - 滑条改的是 ``cfg`` 里 ``target`` / ``color`` 那两个 dict，而 ``VisionPerceive``
   持有的是同一份引用，所以拖完立刻生效，不用重启、也不落盘。
 
+## 只画当前在调的那一条任务
+
+``--debug-task turntable`` 时画面上不该出现任务 3 的同心圆：那既不是这一轮在判的
+东西，又每帧白花约 0.1 秒（虚线环那一路）。所以 ``DebugView(focus_task=...)``
+只画那一条任务相关的内容，感知层也只算那一份——``preview(with_targets=False)``
+连同心圆检出都不跑。
+
 ## 字为什么是英文
 
 OpenCV 的 Hershey 字体只有 ASCII 字形，``putText`` 画中文会变成一串问号；用
 PIL 配中文字体又要在 Jetson 上依赖系统字体，现场容易因为缺字体变成方框。所以
 叠加图上只用短英文标签（``MAIN`` / ``R1`` / ``r=`` / ``n=``），中文说明写在
 README。
+
+## 字为什么不能写死
+
+字号原先固定 0.42，在 640×480 的合成画面上刚好，拿到 1600×1300 的相机画面上就
+小到看不清。现在按「屏幕上的字高」算：``debug_view.font_px`` 是最终显示出来的
+字高（像素），与画面分辨率、``debug_view.scale`` 都无关；面板那一行太宽时再自动
+缩小，保证不超出画面。
 
 ## sim 模式也能看
 
@@ -39,6 +53,7 @@ import numpy as np
 
 from ..algorithms.color_detect import region_specs
 from ..algorithms.ring_detect import pick_main
+from ..core.protocol import TASK_ALIGN, TASK_TURNTABLE
 
 # ---------- 叠加图配色（BGR） ----------
 WHITE = (245, 245, 245)
@@ -48,6 +63,12 @@ CYAN = (230, 200, 60)
 YELLOW = (60, 220, 255)
 RED = (60, 60, 240)
 MAGENTA = (230, 60, 230)
+
+# 画图与面板的基准字号（乘以 font_scale 才是最终字号）
+BASE_FONT = 0.42
+# 字号下限。面板那一行在窄画面上放不下时宁可再小一点，也不能被挤出画面——
+# 被截掉一半的参数比小字更难读
+MIN_FONT_SCALE = 0.12
 
 # 色号与 hsv_table 的语义一致：1 红、2 黄、3 蓝、4 绿、5 黑、6 浅蓝
 BLOB_COLORS = {
@@ -80,6 +101,8 @@ class PreviewData:
     hud: list = field(default_factory=list)
     # 最近一次三圆位姿的完整过程（--trace 打开时才有），只用来画，不改任何判定
     pose: object = None
+    # 只画这一条任务相关的内容（任务码）；None = 三条都画
+    focus: int | None = None
 
 
 # ---------- 画图（纯函数，可在无显示环境单测） ----------
@@ -164,14 +187,17 @@ def _same_target(a, b):
         return False
 
 
-def draw(img, data: PreviewData, avoid=None):
+def draw(img, data: PreviewData, avoid=None, font_scale=1.0):
     """把识别结果画到 ``img`` 上（原地修改并返回）。调用方必须传副本。
 
     ``avoid`` 是参数面板的矩形：面板在最后画，压在最上层，主圆标签若落在它底下
     就被盖住了。把它传进来，标签会自己让开。
+
+    ``font_scale`` 是字号倍数：标签的基准字号（0.40~0.46）乘以它。
     """
     h, w = img.shape[:2]
     cx, cy = w / 2.0, h / 2.0
+    fs = float(font_scale)
 
     # 光轴（画面中心）：像素偏移都相对它算
     cv2.drawMarker(img, (int(round(cx)), int(round(cy))), WHITE,
@@ -186,7 +212,7 @@ def draw(img, data: PreviewData, avoid=None):
         c = (int(round(t.center[0])), int(round(t.center[1])))
         cv2.circle(img, c, max(1, int(round(t.radius_px))), CYAN, 1, cv2.LINE_AA)
         _text(img, "T%d r=%.0f n=%d" % (i, t.radius_px, t.ring_count),
-              (c[0] + 5, c[1] - 5), CYAN, 0.40)
+              (c[0] + 5, c[1] - 5), CYAN, 0.40 * fs)
 
     # 主圆：粗绿圈 + 十字 + 从光轴指向它的箭头
     if m is not None:
@@ -204,7 +230,8 @@ def draw(img, data: PreviewData, avoid=None):
             label += " (%+.0f,%+.0f)mm" % (dx * data.mm_per_px,
                                            dy * data.mm_per_px)
         # 放在圆的上方：下方常是任务 2 的区域与色块，标签叠在一起就都看不清了
-        _text(img, label, (c[0] - r, c[1] - r - 8), GREEN, 0.42, avoid=avoid)
+        _text(img, label, (c[0] - r, c[1] - r - 8), GREEN, BASE_FONT * fs,
+              avoid=avoid)
 
     # 任务 2 的三个区域：圆 + 区域号 + 此刻认出的颜色与占比
     by_index = {r.index: r for r in data.readings}
@@ -220,7 +247,8 @@ def draw(img, data: PreviewData, avoid=None):
             label += " c%d %.2f" % (reading.color, reading.fraction)
         else:
             label += " -"
-        _text(img, label, (c[0] - r, c[1] - r - 6), col, 0.42, avoid=avoid)
+        _text(img, label, (c[0] - r, c[1] - r - 6), col, BASE_FONT * fs,
+              avoid=avoid)
 
     # 色块：按色号上色，圈上只标色号
     for b in data.blobs_px:
@@ -229,17 +257,18 @@ def draw(img, data: PreviewData, avoid=None):
         rr = max(1, int(round(math.sqrt(max(float(b.area), 0.0) / math.pi))))
         cv2.circle(img, c, rr, col, 1, cv2.LINE_AA)
         label = "c%d" % int(b.color)
-        lw = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.40, 1)[0][0]
-        _text(img, label, (c[0] - lw // 2, c[1] + rr + 14), col, 0.40,
+        lw = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX,
+                             0.40 * fs, 1)[0][0]
+        _text(img, label, (c[0] - lw // 2, c[1] + rr + 14), col, 0.40 * fs,
               avoid=avoid)
 
     if data.pose is not None:
-        draw_pose_trace(img, data.pose, avoid=avoid)
+        draw_pose_trace(img, data.pose, avoid=avoid, font_scale=fs)
 
     return img
 
 
-def draw_pose_trace(img, pose, avoid=None):
+def draw_pose_trace(img, pose, avoid=None, font_scale=1.0):
     """把三圆位姿的**过程**画上去：留下的圆、舍去的圆、circle sys 的 O/X/Y、body 原点。
 
     只在 ``--trace`` 打开时调用。它画的是 ``circle_pose`` 已经判完的东西，
@@ -249,6 +278,7 @@ def draw_pose_trace(img, pose, avoid=None):
     """
     if pose is None:
         return img
+    fs = float(font_scale)
 
     # 每个检出圆的取舍：留下画绿，舍去画红并写上原因
     for t, kept, why in getattr(pose, "judged", ()):
@@ -257,11 +287,11 @@ def draw_pose_trace(img, pose, avoid=None):
         if kept:
             cv2.circle(img, c, r, GREEN, 2, cv2.LINE_AA)
             _text(img, "KEEP r=%.1f" % t.radius_px, (c[0] + 5, c[1] - r - 6),
-                  GREEN, 0.40, avoid=avoid)
+                  GREEN, 0.40 * fs, avoid=avoid)
         else:
             cv2.circle(img, c, r, RED, 1, cv2.LINE_AA)
             _text(img, "DROP r=%.1f" % t.radius_px, (c[0] + 5, c[1] - r - 6),
-                  RED, 0.40, avoid=avoid)
+                  RED, 0.40 * fs, avoid=avoid)
 
     if not getattr(pose, "ok", False):
         return img
@@ -276,10 +306,10 @@ def draw_pose_trace(img, pose, avoid=None):
     for name, (ux, uy), col in axes:
         tip = (int(round(ox + ux * 70.0)), int(round(oy + uy * 70.0)))
         cv2.arrowedLine(img, o, tip, col, 2, cv2.LINE_AA, tipLength=0.18)
-        _text(img, name, (tip[0] + 4, tip[1] + 4), col, 0.46)
+        _text(img, name, (tip[0] + 4, tip[1] + 4), col, 0.46 * fs)
     cv2.drawMarker(img, o, MAGENTA, cv2.MARKER_TILTED_CROSS, 14, 2,
                    cv2.LINE_AA)
-    _text(img, "O", (o[0] + 6, o[1] + 16), MAGENTA, 0.46)
+    _text(img, "O", (o[0] + 6, o[1] + 16), MAGENTA, 0.46 * fs)
 
     # 解出的 body 原点
     bp = getattr(pose, "body_px", None)
@@ -288,7 +318,7 @@ def draw_pose_trace(img, pose, avoid=None):
         cv2.drawMarker(img, b, YELLOW, cv2.MARKER_CROSS, 18, 2, cv2.LINE_AA)
         _text(img, "BODY (%.0f,%.0f)mm yaw=%+.1f" % (pose.x_mm, pose.y_mm,
                                                     pose.yaw_deg),
-              (b[0] + 8, b[1] - 8), YELLOW, 0.42, avoid=avoid)
+              (b[0] + 8, b[1] - 8), YELLOW, BASE_FONT * fs, avoid=avoid)
     return img
 
 
@@ -314,18 +344,25 @@ def hud_lines(cfg, data: PreviewData, fsm=None, fps=0.0):
     else:
         lines.append("mm/px=- (no calib)  focal_px=%s" % focal)
 
-    m = data.main
-    if m is not None:
-        cx, cy = w / 2.0, h / 2.0
-        dx, dy = m.center[0] - cx, -(m.center[1] - cy)
-        text = "MAIN r=%.1fpx n=%d off=(%+.1f,%+.1f)px" % (
-            m.radius_px, m.ring_count, dx, dy)
-        if data.mm_per_px:
-            text += " (%+.0f,%+.0f)mm" % (dx * data.mm_per_px,
-                                          dy * data.mm_per_px)
-        lines.append(text)
+    if data.focus is not None:
+        lines.append("focus=task%d (only this task is drawn)" % data.focus)
+
+    if data.focus not in (None, TASK_ALIGN):
+        # 只调任务 1/2 时不画同心圆：既不是这一轮在判的东西，又每帧白花约 0.1 秒
+        lines.append("targets off")
     else:
-        lines.append("MAIN none  targets=%d" % len(data.targets))
+        m = data.main
+        if m is not None:
+            cx, cy = w / 2.0, h / 2.0
+            dx, dy = m.center[0] - cx, -(m.center[1] - cy)
+            text = "MAIN r=%.1fpx n=%d off=(%+.1f,%+.1f)px" % (
+                m.radius_px, m.ring_count, dx, dy)
+            if data.mm_per_px:
+                text += " (%+.0f,%+.0f)mm" % (dx * data.mm_per_px,
+                                              dy * data.mm_per_px)
+            lines.append(text)
+        else:
+            lines.append("MAIN none  targets=%d" % len(data.targets))
 
     if data.readings:
         parts = ["R%d:c%d/%.2f" % (r.index, r.color, r.fraction)
@@ -371,9 +408,30 @@ def _blank_canvas(size):
     return canvas
 
 
-def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False):
-    """live/replay：从 ``VisionPerceive`` 取一帧与它的检出结果。"""
-    got = perceive.preview()
+def _wants(focus, task):
+    """``focus`` 为 None 时三条任务都画；否则只画这一条。"""
+    return focus is None or focus == task
+
+
+def _preview_call(perceive, with_targets):
+    """调 ``VisionPerceive.preview``；老签名（没有 with_targets）也能用。"""
+    fn = perceive.preview
+    try:
+        return fn(with_targets=with_targets)
+    except TypeError:
+        return fn()
+
+
+def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
+                       focus=None):
+    """live/replay：从 ``VisionPerceive`` 取一帧与它的检出结果。
+
+    ``focus`` 是任务码：只画那一条任务相关的东西。任务 1/2 时连同心圆检出都不跑
+    （``preview(with_targets=False)``），省掉每帧约 0.1 秒。
+    """
+    want_targets = _wants(focus, TASK_ALIGN)
+    want_regions = _wants(focus, TASK_TURNTABLE)
+    got = _preview_call(perceive, want_targets)
     if got is None:
         return None
     canvas, targets, blobs_px = got
@@ -382,18 +440,22 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False):
     cx, cy = w / 2.0, h / 2.0
     k = getattr(perceive, "mm_per_px", None)
     min_rings = int((cfg.get("target") or {}).get("min_rings", 2))
+    targets = list(targets) if want_targets else []
     main = pick_main(targets, (cx, cy), min_rings=min_rings) if targets else None
 
-    data = PreviewData(canvas=canvas, targets=list(targets), main=main,
+    data = PreviewData(canvas=canvas, targets=targets, main=main,
                        blobs_px=tuple(blobs_px),
-                       regions=tuple(getattr(perceive, "regions", ()) or ()),
+                       regions=tuple(getattr(perceive, "regions", ()) or ())
+                       if want_regions else (),
                        readings=tuple(getattr(perceive, "last_readings",
-                                               ()) or ()),
+                                               ()) or ()) if want_regions
+                       else (),
                        mm_per_px=k, focal_px=getattr(perceive, "focal_px", None),
                        frame_size=size,
                        qr_text=getattr(perceive, "last_qr_text", None),
-                       pose=getattr(fsm, "last_pose", None) if show_pose
-                       else None)
+                       pose=getattr(fsm, "last_pose", None)
+                       if show_pose and want_targets else None,
+                       focus=focus)
     data.hud = hud_lines(cfg, data, fsm, fps)
     return data
 
@@ -411,8 +473,12 @@ def _scene_call(scene, name, *args):
         return fn(*args)
 
 
-def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False):
-    """sim：没有相机帧，按 ``SimScene`` 当前状态合成一张底图。"""
+def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False,
+                    focus=None):
+    """sim：没有相机帧，按 ``SimScene`` 当前状态合成一张底图。
+
+    ``focus`` 是任务码：只画那一条任务相关的东西，与 ``data_from_perceive`` 同口径。
+    """
     size = (640, 480)
     try:
         got = scene.frame_size()
@@ -421,9 +487,11 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False):
     except (AttributeError, TypeError):
         pass
 
-    obs = _scene_call(scene, "targets")
+    want_targets = _wants(focus, TASK_ALIGN)
+    want_regions = _wants(focus, TASK_TURNTABLE)
+    obs = _scene_call(scene, "targets") if want_targets else ()
     targets = list(obs) if obs else []
-    readings, _motion = _scene_call(scene, "turntable")
+    readings, _motion = _scene_call(scene, "turntable") if want_regions else ((), 0.0)
     cx, cy = size[0] / 2.0, size[1] / 2.0
     main = (min(targets, key=lambda t: math.hypot(t.center[0] - cx,
                                                   t.center[1] - cy))
@@ -431,14 +499,16 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False):
 
     data = PreviewData(canvas=_blank_canvas(size), targets=targets, main=main,
                        blobs_px=tuple(getattr(scene, "blobs_px", lambda: ())()),
-                       regions=tuple(getattr(scene, "regions", ()) or ()),
+                       regions=tuple(getattr(scene, "regions", ()) or ())
+                       if want_regions else (),
                        readings=tuple(readings or ()),
                        mm_per_px=getattr(scene, "mm_per_px", None),
                        focal_px=getattr(scene, "focal_px", None),
                        frame_size=size,
                        qr_text=getattr(scene, "last_qr_text", None),
-                       pose=getattr(fsm, "last_pose", None) if show_pose
-                       else None)
+                       pose=getattr(fsm, "last_pose", None)
+                       if show_pose and want_targets else None,
+                       focus=focus)
     data.hud = hud_lines(cfg, data, fsm, fps)
     return data
 
@@ -505,7 +575,7 @@ class DebugView:
 
     def __init__(self, cfg, window="vision-debug", trackbars=True,
                  interval_ms=100.0, scale=1.0, log_dir="logs",
-                 trace=False):
+                 trace=False, focus_task=None, font_px=18.0):
         self.cfg = cfg
         self.window = window
         self.params_window = window + "-params"
@@ -515,6 +585,10 @@ class DebugView:
         self.log_dir = log_dir
         # --trace：把三圆位姿的取舍过程与 circle sys 画出来
         self.trace = bool(trace)
+        # 只画这一条任务相关的东西（任务码）；None = 三条都画
+        self.focus_task = focus_task
+        # 最终显示在屏幕上的字高（像素），与画面分辨率、显示缩放都无关
+        self.font_px = max(8.0, float(font_px))
 
         self.available = True
         self.quit_requested = False
@@ -527,6 +601,25 @@ class DebugView:
         self._snaps = 0
         self._tb = []
         self._init_windows()
+
+    # ---------- 字号 ----------
+
+    def font_scale(self, canvas, lines=()):
+        """按「屏幕上的字高」算出画在原始画面上的字号倍数。
+
+        画面最后会按 ``self.scale`` 缩放再显示，所以这里先除掉它：不管分辨率是
+        640×480 还是 1600×1300、显示缩放是 1.0 还是 0.5，字在屏幕上都是
+        ``font_px`` 那么高。面板那一行太宽时再自动缩小，保证不超出画面。
+        """
+        unit = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][1]
+        want = self.font_px / max(1.0, float(unit)) / self.scale
+        fit = want
+        if lines:
+            widest = max(cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][0]
+                         for s in lines)
+            if widest > 0:
+                fit = (canvas.shape[1] - 24.0) / widest
+        return max(MIN_FONT_SCALE, min(want, fit))
 
     # ---------- 窗口初始化 ----------
 
@@ -573,20 +666,24 @@ class DebugView:
         self._prev_t = now
 
         data = (data_from_perceive(source, self.cfg, fsm, self._fps,
-                                   self.trace)
+                                   self.trace, self.focus_task)
                 if hasattr(source, "preview")
                 else data_from_scene(source, self.cfg, fsm, self._fps,
-                                     self.trace))
+                                     self.trace, self.focus_task))
 
         if data is None:
             canvas = _blank_canvas((640, 480))
             _text(canvas, "no frame from camera", (12, 40), RED, 0.7)
         else:
             canvas = data.canvas.copy()   # 必须复制：画到原帧上会污染下一次检测
+            # 字号按屏幕上的字高算；面板与标签用同一个倍数，否则避让矩形会错位。
+            # draw() 里的标签是按 BASE_FONT 写的，所以这里换算成「相对旧字号的倍数」，
+            # 标签与面板文字最终一样高。
+            fs = self.font_scale(canvas, data.hud)
             # 先算出面板占哪块，再画标记：面板最后画、压在最上层，标签要避开它
-            avoid = hud_rect(canvas, data.hud)
-            draw(canvas, data, avoid=avoid)
-            draw_hud(canvas, data.hud)
+            avoid = hud_rect(canvas, data.hud, fs)
+            draw(canvas, data, avoid=avoid, font_scale=fs / BASE_FONT)
+            draw_hud(canvas, data.hud, fs)
 
         if self.scale != 1.0:
             canvas = cv2.resize(

@@ -490,3 +490,135 @@ def test_draw_includes_the_pose_layer_when_present():
     plain = draw(_canvas(), _data())
     with_pose = draw(_canvas(), _data(pose=_pose_for_trace()))
     assert not np.array_equal(plain, with_pose), "带过程时画面应当多一层"
+
+
+# ---------- 只画当前在调的那一条任务 ----------
+
+
+def test_focus_task_hides_the_other_tasks_layers():
+    """``--debug-task turntable`` 时画面上不该有任务 3 的同心圆。
+
+    那些圆既不是这一轮在判的东西，又每帧白花约 0.1 秒；反过来只调任务 3 时
+    也不必量三个区域。
+    """
+    from src.core.protocol import TASK_ALIGN, TASK_TURNTABLE
+
+    scene = SimScene(circle_origin_mm=(120.0, 80.0), station_colors=(4, 5, 2),
+                     stop_after_s=0.0, stop_angle01=0)
+
+    turn = data_from_scene(scene, _cfg(), focus=TASK_TURNTABLE)
+    assert turn.targets == [] and turn.main is None
+    assert len(turn.regions) == 3
+    assert [r.color for r in turn.readings] == [4, 5, 2]
+
+    align = data_from_scene(scene, _cfg(), focus=TASK_ALIGN)
+    assert len(align.targets) == 3 and align.main is not None
+    assert align.regions == () and align.readings == ()
+
+
+def test_focus_task_does_not_run_circle_detection(monkeypatch):
+    from src.core.protocol import TASK_TURNTABLE
+    from src.devices import vision as vision_mod
+    from src.devices.vision import VisionPerceive
+
+    calls = {"n": 0}
+    original = vision_mod.detect_targets
+
+    def counting(img, cfg):
+        calls["n"] += 1
+        return original(img, cfg)
+
+    monkeypatch.setattr(vision_mod, "detect_targets", counting)
+    per = VisionPerceive(_Cam([_canvas()]), _cfg())
+
+    data = data_from_perceive(per, _cfg(), focus=TASK_TURNTABLE)
+    assert data.targets == [] and calls["n"] == 0, "只调任务 2 时不该跑同心圆检出"
+
+    data_from_perceive(per, _cfg())
+    assert calls["n"] == 1, "不带 focus 时三条任务都画，检出照常跑"
+
+
+def test_preview_without_targets_skips_detection():
+    from src.devices.vision import VisionPerceive
+
+    per = VisionPerceive(_Cam([_canvas()]), _cfg())
+    _img, targets, _blobs = per.preview(with_targets=False)
+    assert targets == []
+    assert per._targets_cache is None, "不该为了不画的东西去算一遍"
+
+
+def test_hud_says_targets_are_off_and_stays_ascii():
+    from src.core.protocol import TASK_TURNTABLE
+
+    lines = hud_lines(_cfg(), _data(focus=TASK_TURNTABLE))
+    assert any("targets off" in s for s in lines)
+    assert any("focus=task2" in s for s in lines)
+    assert all(s.isascii() for s in lines)
+
+
+def test_debug_view_passes_focus_to_the_data_source(monkeypatch):
+    from src.core.protocol import TASK_TURNTABLE
+
+    seen = {}
+
+    def _fake(scene, cfg, fsm=None, fps=0.0, show_pose=False, focus=None):
+        seen["focus"] = focus
+        return None
+
+    monkeypatch.setattr(dv, "data_from_scene", _fake)
+    view = DebugView(_cfg(), trackbars=False, focus_task=TASK_TURNTABLE)
+    view.available = True
+    view.update(SimScene(), None, 0.0)
+    assert seen["focus"] == TASK_TURNTABLE
+
+
+# ---------- 字号 ----------
+
+
+def test_font_scale_makes_text_readable_on_a_camera_sized_frame():
+    """1600×1300 的画面上，字号必须明显大于原先写死的 0.42。
+
+    写死 0.42 在 640×480 的合成画面上刚好，拿到相机画面上字高只有十来个像素，
+    现场根本看不清。
+    """
+    import cv2
+
+    view = DebugView(_cfg(), trackbars=False)
+    canvas = np.zeros((1300, 1600, 3), np.uint8)
+    lines = hud_lines(_cfg(), _data(frame_size=(1600, 1300)))
+    fs = view.font_scale(canvas, lines)
+
+    assert fs > 0.42 * 1.5, f"字号 {fs:.2f} 与写死的 0.42 差不多大"
+    h = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, fs, 1)[0][1]
+    assert abs(h - view.font_px) <= 3, "屏幕上的字高应当就是 font_px"
+
+
+def test_font_scale_compensates_the_display_scale():
+    """显示缩放 0.5 时字要画大一倍，缩放之后在屏幕上才一样高。"""
+    canvas = np.zeros((1300, 1600, 3), np.uint8)
+    full = DebugView(_cfg(), trackbars=False, scale=1.0)
+    half = DebugView(_cfg(), trackbars=False, scale=0.5)
+    assert half.font_scale(canvas) == pytest.approx(full.font_scale(canvas) * 2.0)
+
+
+def test_font_scale_keeps_the_longest_line_inside_the_frame():
+    import cv2
+
+    view = DebugView(_cfg(), trackbars=False)
+    canvas = np.zeros((480, 640, 3), np.uint8)
+    lines = ["x" * 200]
+    fs = view.font_scale(canvas, lines)
+    w = cv2.getTextSize(lines[0], cv2.FONT_HERSHEY_SIMPLEX, fs, 1)[0][0]
+    assert w <= canvas.shape[1] - 20, "面板文字被挤出了画面"
+
+
+def test_bigger_font_scale_paints_more_pixels():
+    small = draw(_canvas(), _data(regions=_regions(),
+                                  readings=(RegionReading(index=1, color=1,
+                                                          fraction=0.8),)),
+                 font_scale=1.0)
+    big = draw(_canvas(), _data(regions=_regions(),
+                                readings=(RegionReading(index=1, color=1,
+                                                        fraction=0.8),)),
+               font_scale=2.0)
+    assert (big != 60).sum() > (small != 60).sum()

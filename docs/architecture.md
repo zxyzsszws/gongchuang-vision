@@ -343,7 +343,7 @@ flowchart LR
         DP["data_from_perceive<br/>→ PreviewData"]
         DS["data_from_scene<br/>→ PreviewData"]
         HUD["hud_lines<br/>mm/px / focal_px / 偏移 / 阈值 / 计数"]
-        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块"]
+        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块<br/>字号由 font_px 换算，focus 决定画哪一条任务"]
         PANEL["draw_hud<br/>左上角半透明面板"]
     end
 

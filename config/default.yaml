@@ -1,6 +1,6 @@
 mode: sim
 camera:
-  main_index: "meta/circle location3.mp4"          # 主摄（主圆识别、转盘颜色）
+  main_index: "meta/color detect1.mp4"          # 主摄（主圆识别、转盘颜色）
   qr_index: 1            # 扫码相机（花雀广角）；与 main_index 相同则复用主摄
   qr_model_dir: ""       # WeChatQRCode 4 个模型所在目录；留空=OpenCV 内建缺省（辨识率低）
   width: 1600
@@ -171,6 +171,9 @@ sim_images: tests/fixtures/imgs
 #   interval_ms: 叠加图刷新间隔。太低会拖慢主循环，太高看不清转盘在动
 #   trackbars: 是否另开一个滑条窗口，拖动即可改 target / color 参数（不落盘）
 #   scale:     显示缩放。Jetson 屏幕小时设 0.5 更省地方
+#   font_px:   文字最终显示在屏幕上的高度（像素），与画面分辨率、scale 都无关。
+#              1600×1300 的画面配 0.42 的固定字号根本看不清，所以改成按屏幕字高算；
+#              面板那一行太宽时会自动缩小，不会超出画面
 # 注意：叠加图画在帧的副本上，不影响识别；但调参结果只在本次运行有效，
 #       调好之后要把数值抄回本文件，否则下次启动又回到旧值。
 debug_view:
@@ -178,6 +181,7 @@ debug_view:
   interval_ms: 100
   trackbars: true
   scale: 1.0
+  font_px: 18
 
 # 自驱调试（命令行 --debug-task scan|turntable|align）：视觉自己反复发这一条请求，
 # 不等电控、也不打开串口，一直重复到 Ctrl-C 或 --max-seconds。参数命令行优先。

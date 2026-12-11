@@ -28,7 +28,7 @@
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-全部 368 项测试**无需任何硬件**。覆盖范围：
+全部 377 项测试**无需任何硬件**。覆盖范围：
 
 - 协议层：帧编解码往返、粘包/断包/坏校验、CRC 与数据手册对齐；
 - 文档对账：`docs/protocol-v2.4.0.md` 的表 1-4~1-12、任务长度、字节级样例必须与实现逐项一致；
@@ -167,6 +167,10 @@ python -m src.main --mode live --debug
 | 色块 | 按色号上色 + `c4` | `color_detect` 的原始输出，只作参考；任务 2 的颜色以区域读数为准 |
 
 左上角面板给出 `mm/px`、`focal_px`、离光轴最近那个圆的偏移、三个区域此刻的读数（`regions R1:c4/0.85 …`）、当前检出参数，以及 FSM 的三条任务计数与 `bad`/`resend`。没有外参时 `mm/px` 会显式显示为 `-`，不会假装成 1.0。
+
+**只画当前在调的那一条任务。** 配了 `--debug-task` 时，画面上只画那一条任务相关的东西：`turntable` 不画同心圆、连同心圆检出都不跑（虚线环那一路每帧要花约 0.1 秒）；`align` 不画三个区域；面板上会多一行 `focus=task2` 与 `targets off`。不带 `--debug-task` 时三条都画。
+
+**字号按屏幕上的字高算。** `debug_view.font_px`（缺省 18）是文字最终显示在屏幕上的高度，与画面分辨率、`debug_view.scale` 都无关——1600×1300 的画面配原先写死的 0.42 字高只有十来个像素，根本看不清。面板里最长的一行放不下时会自动缩小，不会被挤出画面。
 
 **滑条窗口**（`debug_view.trackbars: true`）能直接改 `search_radius`、`min_rings`、`min_circularity`、`min_fill`、`threshold_c`、`min_area`，拖完立刻生效——因为改的是 `VisionPerceive` 持有的同一份 dict。**但不会落盘**：调好之后要把数值抄回 `config/default.yaml`，否则下次启动又回到旧值。
 
@@ -341,7 +345,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 | `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 帧差门限、`hold_s` 静止要保持多久、`motion_roi` 帧差只看哪一块 |
 | `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调** |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl` |
-| `debug_view` | 实时叠加图：`enabled` 是否打开（默认关，命令行 `--debug`/`--no-debug` 可临时覆盖）、`interval_ms` 刷新间隔、`trackbars` 是否开滑条窗口、`scale` 显示缩放 |
+| `debug_view` | 实时叠加图：`enabled` 是否打开（默认关，命令行 `--debug`/`--no-debug` 可临时覆盖）、`interval_ms` 刷新间隔、`trackbars` 是否开滑条窗口、`scale` 显示缩放、`font_px` 文字在屏幕上的高度（缺省 18） |
 | `debug_task` | 自驱调试（`--debug-task`）的缺省值：`repeat_interval_s` 两轮之间隔几秒、`align_l_mm` 任务 3 请求里的臂伸出长度、`camera_height_mm` 相机相对 machine 原点的高度。命令行同名参数优先 |
 | `replay_path` / `sim_images` | replay 的视频/图片目录；sim 的循环图片源 |
 
@@ -430,7 +434,7 @@ docs/              # protocol-v2.4.0.md（电控冻结文档；v2.3.0/v2.2.0/v2.
 - **圆的真实尺寸尚未实测**：`circle.r_mm`（缺省 60mm）、`circle.spacing_mm`（缺省 200mm）、`circle.diff_x/diff_y/diff_z`（缺省全 0）目前都是占位值。**圆半径与间距是位姿精度的根**，填错会让 x、y 整体按比例偏；`diff_*` 填错会让 body 原点的位置整体偏移。这些必须在场地实测后替换。`turntable.regions` 不是占位值，是按现有标注图量出来的，但换镜头或换高度后同样要重量。
 - **转盘颜色只在三段现场录像上验证过**：每次停稳三个区域都有物料，判出的三个颜色与画面一致；没有在真机（20ms 一帧）上跑过。两个已知风险：一是 `motion_on` / `motion_off` 按 5 帧/秒的录像量，真机必须重新标定；二是录像里已经出现过漏判——停稳期间画面别处在动，帧差 1.0~1.4 高于 `motion_off` 的 1.0，那一次停止就没被判出来（表现为等到超时回 `ST_NOT_READY`）。现场用 `turntable.motion_roi` 把帧差限定在转盘范围，或把门限调到停稳时的帧差之上。
 - **颜色表按现有素材标定**：`color.hsv_table` 的数值来自 `meta/` 里三段录像，换光照、换相机设置都要重调。素材里没出现过黑色物料，5 号色的区间是按经验写的，没有实测依据。
-- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（368 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
+- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（377 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
 - **调试叠加图只在本地验证过**：窗口、滑条、`cv2.waitKey` 都在 Windows 本机跑通，Jetson 上的 OpenCV 构建未必带 GUI 后端——真机打不开窗口时会降级成一行警告，不是崩溃，但也意味着那台机器上没法用滑条现调，只能改 yaml 重启。
 - **自驱调试不接串口、结果只在终端打印**：`--debug-task` 模式下视觉不发任何串口帧，接了电控也收不到结果——它只用于现场调参与验证识别，不是联调手段。要联调就按正常模式跑，让电控真的发请求。
 - **相机读取为同步单线程**：`CameraSource.read()` + 检测在 `fsm.step` 内联执行，未做相机线程→帧队列。慢帧期间取帧间隔会顺延，转盘停止判定的实际帧率低于 `frame_interval_ms` 的名义值。

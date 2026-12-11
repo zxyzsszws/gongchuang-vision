@@ -136,7 +136,11 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
                          trackbars=dv.get("trackbars", True),
                          scale=dv.get("scale", 1.0),
                          log_dir=cfg.get("log_dir", "logs"),
-                         trace=bool(trace))
+                         trace=bool(trace),
+                         # 自驱调试只调一条任务：画面上只画那一条相关的东西，
+                         # 别的任务既不画也不算（任务 3 的同心圆每帧要花约 0.1 秒）
+                         focus_task=link.task if debug_task else None,
+                         font_px=dv.get("font_px", 18.0))
 
     if debug_task:
         print("[自驱调试] 反复执行「%s」，每 %.2fs 一轮；"
