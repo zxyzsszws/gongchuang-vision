@@ -4,7 +4,7 @@ V2.2.0 里电控向视觉要三样东西，都要**主动发请求**，视觉才
 
 1. 扫码（任务 1）—— 开赛时问一次，拿到 16 字节任务计划；
 2. 转盘取料点的颜色（任务 2）—— 到原料区把臂悬停好之后问，视觉等转盘停稳再答；
-3. 对准主圆（任务 3）—— 到放置点把臂伸到主圆附近之后问，拿到 d 与 α 去执行。
+3. 车身位姿（任务 3）—— 车停稳后问，拿到 body 在 circle sys 里的 (x, y) 与 yaw。
 
 没有周期上报，也没有 done：电控收到结果就完事，还需要就再发一次请求。
 
@@ -19,7 +19,7 @@ V2.2.0 里电控向视觉要三样东西，都要**主动发请求**，视觉才
 
 ## 这个模拟器做什么
 
-- 收到结果就记下来（任务 1 存计划、任务 2 存颜色、任务 3 存 d 与 α）；
+- 收到结果就记下来（任务 1 存计划、任务 2 存颜色、任务 3 存位姿）；
 - 等不到结果就重发**原请求**（seq 与内容都不变），超过重试上限记为放弃。
 
 **里程推算已删除。** V2.2.0 的视觉不再上报位姿，电控里也就不存在「被视觉
@@ -51,17 +51,17 @@ class McuLink(Protocol):
 class MockMcu:
     """按需问话的机器人主控模拟器。
 
-    - ``arm_l_mm`` / ``arm_alpha_deg``：问对准时上报的臂状态；
-    - ``camera_height_mm``：问对准时上报的相机离地高度。**这个量随升降变化**，
-      视觉用它换算尺度，所以模拟器像真电控一样每次都报；
+    - ``arm_l_mm``：问位姿时上报的臂伸出长度；
+    - ``camera_height_mm``：问位姿时上报的相机相对 machine 原点的高度。**这个量
+      随升降变化**，视觉用它预测圆的像素半径并校验尺度，所以模拟器像真电控一样
+      每次都报；
     - ``retry``：等不到结果时重发原请求的次数上限；
     - ``retry_s``：每次重发前等多久。
     """
 
-    def __init__(self, arm_l_mm=600.0, arm_alpha_deg=0.0,
-                 camera_height_mm=600.0, retry=3, retry_s=DEFAULT_RETRY_S):
+    def __init__(self, arm_l_mm=600.0, camera_height_mm=600.0, retry=3,
+                 retry_s=DEFAULT_RETRY_S):
         self.arm_l_mm = float(arm_l_mm)
-        self.arm_alpha_deg = float(arm_alpha_deg)
         self.camera_height_mm = float(camera_height_mm)
         self.retry = int(retry)
         self.retry_s = float(retry_s)
@@ -78,9 +78,9 @@ class MockMcu:
         self.received = []        # [(cmd_id, data), ...]
         self.plan = None          # 任务 1 的 16 字节
         self.colors = []          # 任务 2 的颜色（按到达顺序）
-        self.solutions = []       # 任务 3 的 {d_mm, alpha_deg, echo}
         self.statuses = []        # [(task, status), ...] 含失败回执
         self.gave_up = []         # 重试用尽的任务码
+        self.poses = []           # 任务 3 的 {x_mm, y_mm, yaw_deg, echo}
 
     # ---------- 链路接口 ----------
 
@@ -120,11 +120,10 @@ class MockMcu:
             self.plan = body
         elif task == TASK_TURNTABLE and body:
             self.colors.append(body[0])
-        elif task == TASK_ALIGN and len(body) >= 4:
-            d_mm, alpha01 = struct.unpack("<hh", body[:4])
-            self.solutions.append({"d_mm": d_mm,
-                                   "alpha_deg": alpha01 / 10.0,
-                                   "echo": echo_seq})
+        elif task == TASK_ALIGN and len(body) >= 6:
+            x_mm, y_mm, yaw01 = struct.unpack("<hhh", body[:6])
+            self.poses.append({"x_mm": x_mm, "y_mm": y_mm,
+                               "yaw_deg": yaw01 / 10.0, "echo": echo_seq})
 
     # ---------- 请求 ----------
 
@@ -169,15 +168,13 @@ class MockMcu:
         """任务 2：问取料点是哪个颜色。"""
         return self._request(TASK_TURNTABLE, b"", now)
 
-    def request_align(self, now=0.0, l_mm=None, alpha_deg=None, height_mm=None):
-        """任务 3：上报臂状态与相机高度，要 d 与 α 把相机对准主圆。"""
+    def request_align(self, now=0.0, l_mm=None, height_mm=None):
+        """任务 3：上报臂伸出长度与相机高度，要 body 在 circle sys 里的位姿。"""
         l = self.arm_l_mm if l_mm is None else l_mm
-        a = self.arm_alpha_deg if alpha_deg is None else alpha_deg
         h = self.camera_height_mm if height_mm is None else height_mm
-        alpha01 = int(round(a * 10.0)) & 0xFFFF
         return self._request(
             TASK_ALIGN,
-            struct.pack("<HHH", int(round(l)), alpha01, int(round(h))), now)
+            struct.pack("<HH", int(round(l)), int(round(h))), now)
 
     def sent_cmd_ids(self):
         """电控发出过的帧的命令码（含重发）。"""

@@ -80,6 +80,8 @@ class PreviewData:
     boundary_radius_mm: float | None = None
     qr_text: str | None = None
     hud: list = field(default_factory=list)
+    # 最近一次三圆位姿的完整过程（--trace 打开时才有），只用来画，不改任何判定
+    pose: object = None
 
 
 # ---------- 画图（纯函数，可在无显示环境单测） ----------
@@ -238,6 +240,62 @@ def draw(img, data: PreviewData, avoid=None):
         _text(img, label, (c[0] - lw // 2, c[1] + rr + 14), col, 0.40,
               avoid=avoid)
 
+    if data.pose is not None:
+        draw_pose_trace(img, data.pose, avoid=avoid)
+
+    return img
+
+
+def draw_pose_trace(img, pose, avoid=None):
+    """把三圆位姿的**过程**画上去：留下的圆、舍去的圆、circle sys 的 O/X/Y、body 原点。
+
+    只在 ``--trace`` 打开时调用。它画的是 ``circle_pose`` 已经判完的东西，
+    不重新判定一遍——所以窗口里看到的绿圈红圈就是主流程判的那一份。
+
+    标签只用 ASCII：OpenCV 的 Hershey 字体画不了中文。
+    """
+    if pose is None:
+        return img
+
+    # 每个检出圆的取舍：留下画绿，舍去画红并写上原因
+    for t, kept, why in getattr(pose, "judged", ()):
+        c = (int(round(t.center[0])), int(round(t.center[1])))
+        r = max(1, int(round(t.radius_px)))
+        if kept:
+            cv2.circle(img, c, r, GREEN, 2, cv2.LINE_AA)
+            _text(img, "KEEP r=%.1f" % t.radius_px, (c[0] + 5, c[1] - r - 6),
+                  GREEN, 0.40, avoid=avoid)
+        else:
+            cv2.circle(img, c, r, RED, 1, cv2.LINE_AA)
+            _text(img, "DROP r=%.1f" % t.radius_px, (c[0] + 5, c[1] - r - 6),
+                  RED, 0.40, avoid=avoid)
+
+    if not getattr(pose, "ok", False):
+        return img
+
+    # circle sys：原点 O 是中间圆，X / Y 是它的两个轴
+    ox, oy = pose.origin_px
+    o = (int(round(ox)), int(round(oy)))
+    th = math.radians(pose.yaw_deg)
+    # 与 circle_pose 同一套约定：X_c = (-cos, sin)，Y_c = (sin, cos)
+    axes = (("X", (-math.cos(th), math.sin(th)), MAGENTA),
+            ("Y", (math.sin(th), math.cos(th)), MAGENTA))
+    for name, (ux, uy), col in axes:
+        tip = (int(round(ox + ux * 70.0)), int(round(oy + uy * 70.0)))
+        cv2.arrowedLine(img, o, tip, col, 2, cv2.LINE_AA, tipLength=0.18)
+        _text(img, name, (tip[0] + 4, tip[1] + 4), col, 0.46)
+    cv2.drawMarker(img, o, MAGENTA, cv2.MARKER_TILTED_CROSS, 14, 2,
+                   cv2.LINE_AA)
+    _text(img, "O", (o[0] + 6, o[1] + 16), MAGENTA, 0.46)
+
+    # 解出的 body 原点
+    bp = getattr(pose, "body_px", None)
+    if bp is not None:
+        b = (int(round(bp[0])), int(round(bp[1])))
+        cv2.drawMarker(img, b, YELLOW, cv2.MARKER_CROSS, 18, 2, cv2.LINE_AA)
+        _text(img, "BODY (%.0f,%.0f)mm yaw=%+.1f" % (pose.x_mm, pose.y_mm,
+                                                    pose.yaw_deg),
+              (b[0] + 8, b[1] - 8), YELLOW, 0.42, avoid=avoid)
     return img
 
 
@@ -324,7 +382,7 @@ def _blank_canvas(size):
     return canvas
 
 
-def data_from_perceive(perceive, cfg, fsm=None, fps=0.0):
+def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False):
     """live/replay：从 ``VisionPerceive`` 取一帧与它的检出结果。"""
     got = perceive.preview()
     if got is None:
@@ -344,7 +402,9 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0):
                        mm_per_px=k, focal_px=getattr(perceive, "focal_px", None),
                        frame_size=size, pick_point_mm=pick,
                        boundary_radius_mm=boundary,
-                       qr_text=getattr(perceive, "last_qr_text", None))
+                       qr_text=getattr(perceive, "last_qr_text", None),
+                       pose=getattr(fsm, "last_pose", None) if show_pose
+                       else None)
     data.hud = hud_lines(cfg, data, fsm, fps)
     return data
 
@@ -362,7 +422,7 @@ def _scene_call(scene, name, *args):
         return fn(*args)
 
 
-def data_from_scene(scene, cfg, fsm=None, fps=0.0):
+def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False):
     """sim：没有相机帧，按 ``SimScene`` 当前状态合成一张底图。"""
     size = (640, 480)
     try:
@@ -372,8 +432,8 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0):
     except (AttributeError, TypeError):
         pass
 
-    obs = _scene_call(scene, "ring")
-    targets = [obs] if obs is not None else []
+    obs = _scene_call(scene, "targets")
+    targets = list(obs) if obs else []
     blobs_mm, k = _scene_call(scene, "turntable")
     k = float(k or 1.0)
     cx, cy = size[0] / 2.0, size[1] / 2.0
@@ -382,13 +442,18 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0):
              area=math.pi * (b.radius / k) ** 2, color=b.color)
         for b in blobs_mm)
     pick, boundary = _turntable_params(cfg)
+    main = (min(targets, key=lambda t: math.hypot(t.center[0] - cx,
+                                                  t.center[1] - cy))
+            if targets else None)
 
-    data = PreviewData(canvas=_blank_canvas(size), targets=targets, main=obs,
+    data = PreviewData(canvas=_blank_canvas(size), targets=targets, main=main,
                        blobs_px=blobs_px, blobs_mm=tuple(blobs_mm),
                        mm_per_px=k, focal_px=getattr(scene, "focal_px", None),
                        frame_size=size, pick_point_mm=pick,
                        boundary_radius_mm=boundary,
-                       qr_text=getattr(scene, "last_qr_text", None))
+                       qr_text=getattr(scene, "last_qr_text", None),
+                       pose=getattr(fsm, "last_pose", None) if show_pose
+                       else None)
     data.hud = hud_lines(cfg, data, fsm, fps)
     return data
 
@@ -454,7 +519,8 @@ class DebugView:
     """
 
     def __init__(self, cfg, window="vision-debug", trackbars=True,
-                 interval_ms=100.0, scale=1.0, log_dir="logs"):
+                 interval_ms=100.0, scale=1.0, log_dir="logs",
+                 trace=False):
         self.cfg = cfg
         self.window = window
         self.params_window = window + "-params"
@@ -462,6 +528,8 @@ class DebugView:
         self.interval = max(1.0, float(interval_ms)) / 1000.0
         self.scale = max(0.2, float(scale))
         self.log_dir = log_dir
+        # --trace：把三圆位姿的取舍过程与 circle sys 画出来
+        self.trace = bool(trace)
 
         self.available = True
         self.quit_requested = False
@@ -519,9 +587,11 @@ class DebugView:
             self._fps = inst if self._fps == 0.0 else 0.7 * self._fps + 0.3 * inst
         self._prev_t = now
 
-        data = (data_from_perceive(source, self.cfg, fsm, self._fps)
+        data = (data_from_perceive(source, self.cfg, fsm, self._fps,
+                                   self.trace)
                 if hasattr(source, "preview")
-                else data_from_scene(source, self.cfg, fsm, self._fps))
+                else data_from_scene(source, self.cfg, fsm, self._fps,
+                                     self.trace))
 
         if data is None:
             canvas = _blank_canvas((640, 480))

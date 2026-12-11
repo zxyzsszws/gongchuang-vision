@@ -4,10 +4,10 @@
 
 平时视觉是**按需应答**的：电控不问，它一句话都不说。现场调参时这很别扭——
 想看扫码准不准得等电控问一次，想看转盘取料点得等电控把臂悬停好再问，
-想看对准主圆得等电控把车开到靶位。电控没接上或者没跑起来时，视觉就是一片安静，
+想看三圆位姿得等电控把车停稳再问。电控没接上或者没跑起来时，视觉就是一片安静，
 只能盯着日志猜。
 
-这一层把「谁来问」换成自己：选定一条任务（扫码 / 转盘取料点 / 对准主圆），
+这一层把「谁来问」换成自己：选定一条任务（扫码 / 转盘取料点 / 三圆位姿），
 视觉自己按固定间隔反复发请求、收结果、把结果打印出来，**一直重复到按 Ctrl-C**。
 
 ## 它不接串口
@@ -38,7 +38,7 @@ from ..core.protocol import (CMD_REQUEST, CMD_RESULT, STATUS_NAMES, ST_OK,
 TASK_NAMES = {TASK_SCAN: "scan", TASK_TURNTABLE: "turntable", TASK_ALIGN: "align"}
 NAME_TO_TASK = {v: k for k, v in TASK_NAMES.items()}
 
-TASK_LABELS = {TASK_SCAN: "扫码", TASK_TURNTABLE: "转盘取料点", TASK_ALIGN: "对准主圆"}
+TASK_LABELS = {TASK_SCAN: "扫码", TASK_TURNTABLE: "转盘取料点", TASK_ALIGN: "三圆位姿"}
 
 # 色号含义与 config/default.yaml 的 hsv_table 一致；0 表示认不出
 COLOR_NAMES = {0: "认不出", 1: "红", 2: "橙", 3: "蓝", 4: "绿", 5: "暗", 6: "青"}
@@ -68,7 +68,7 @@ def format_result(rec):
         why = {
             TASK_SCAN: "没读到码，或码的内容不自洽",
             TASK_TURNTABLE: "等到超时也没判出停稳（多半没外参，或转盘一直在转）",
-            TASK_ALIGN: "没找到主圆，或量不出尺度（外圈与 h/focal_px 都没有）",
+            TASK_ALIGN: "没认齐三个圆，或 h / focal_px 填错导致尺度对不上",
         }.get(task, "")
         return "%s → %s%s" % (head, STATUS_NAMES.get(status, status),
                               f"（{why}）" if why else "")
@@ -86,9 +86,10 @@ def format_result(rec):
         color = body[0] if body else 0
         return "%s → 成功 颜色=%d %s" % (head, color,
                                        COLOR_NAMES.get(color, "未定义"))
-    if task == TASK_ALIGN and len(body) >= 4:
-        d_mm, alpha01 = struct.unpack("<hh", body[:4])
-        return "%s → 成功 d=%dmm α=%.1f°" % (head, d_mm, alpha01 / 10.0)
+    if task == TASK_ALIGN and len(body) >= 6:
+        x_mm, y_mm, yaw01 = struct.unpack("<hhh", body[:6])
+        return "%s → 成功 x=%dmm y=%dmm yaw=%.1f°" % (head, x_mm, y_mm,
+                                                     yaw01 / 10.0)
     return "%s → 成功（正文 %d 字节）" % (head, len(body))
 
 
@@ -97,17 +98,16 @@ class SelfDriveLink:
 
     - ``task``：要反复跑的那一条任务（任务码，或 ``scan`` / ``turntable`` / ``align``）；
     - ``repeat_interval_s``：收到结果之后隔多久再发下一条（0 = 立刻）；
-    - ``align_l_mm`` / ``align_alpha_deg`` / ``camera_height_mm``：任务 3 的请求
-      要带臂状态与相机高度，自驱时没有电控报，所以在这里给。**相机高度要填
-      当前真实高度**——任务 3 量不到主圆外圈时靠它换算尺度，填错 d 会整体按比例偏。
+    - ``align_l_mm`` / ``camera_height_mm``：任务 3 的请求要带臂伸出长度与相机相对
+      machine 原点的高度，自驱时没有电控报，所以在这里给。**相机高度要填当前真实
+      高度**——视觉靠它预测圆的像素半径并校验尺度，填错时位置会整体按比例偏。
     """
 
     def __init__(self, task, repeat_interval_s=1.0, align_l_mm=600.0,
-                 align_alpha_deg=0.0, camera_height_mm=600.0, printer=print):
+                 camera_height_mm=600.0, printer=print):
         self.task = parse_task(task)
         self.repeat_interval_s = max(0.0, float(repeat_interval_s))
         self.align_l_mm = float(align_l_mm)
-        self.align_alpha_deg = float(align_alpha_deg)
         self.camera_height_mm = float(camera_height_mm)
         self.printer = printer
 
@@ -127,9 +127,7 @@ class SelfDriveLink:
         """请求里任务码之后的载荷，长度必须与 ``REQ_LEN`` 对得上。"""
         if self.task != TASK_ALIGN:
             return b""
-        # α 用补码传 0.1° 的有符号值（文档附录二第二节），与 MockMcu 完全一致
-        alpha01 = int(round(self.align_alpha_deg * 10.0)) & 0xFFFF
-        return struct.pack("<HHH", int(round(self.align_l_mm)), alpha01,
+        return struct.pack("<HH", int(round(self.align_l_mm)),
                            int(round(self.camera_height_mm)))
 
     # ---------- 链路接口 ----------

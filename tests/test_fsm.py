@@ -16,7 +16,6 @@ import struct
 import pytest
 import yaml
 
-from src.algorithms.arm import GRADE_GOOD, GRADE_MID
 from src.core.fsm import MatchFSM
 from src.core.protocol import (CMD_REQUEST, CMD_RESULT, ST_BAD_REQUEST,
                               ST_NOT_READY, ST_OK, ST_UNSOLVABLE, TASK_ALIGN,
@@ -267,198 +266,158 @@ def test_turntable_reset_between_requests():
     assert fsm._settle is not None and fsm._settle._anchor is not None
 
 
-# ---------- 任务 3：对准主圆 ----------
+# ---------- 任务 3：三圆位姿 ----------
 
-def test_align_with_ring_at_the_optical_centre_needs_no_motion():
-    """主圆正落在光轴上时 d 与 α 都应当是 0。"""
+
+def _pose_req(l_mm=600, h_mm=600, seq=9):
+    return _req(TASK_ALIGN, seq=seq, payload=struct.pack("<HH", l_mm, h_mm))
+
+
+def _pose_body(link):
+    return struct.unpack("<hhh", _parse(link.last())[3])
+
+
+def test_pose_with_origin_at_the_optical_centre():
+    """中间圆正落在光轴上、连线水平：yaw=0，body 原点在 circle 的 +Y 方向 l 处。
+
+    相机相对 machine 原点是 (0, -l, h)，machine 原点就是 body 原点（diff 全 0），
+    所以 body 原点在相机正下方偏 +Y（画面下）l。
+    """
     link = FakeLink()
-    fsm = _fsm(link, SimScene(ring_body=(0.0, 0.0), jitter_mm=0.0))
-    link.push(_req(TASK_ALIGN, seq=9, payload=struct.pack("<HHH", 600, 0, 600)))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    link.push(_pose_req())
     fsm.step(0.0)
 
     echo, task, status, body = _parse(link.last())
     assert (echo, task, status) == (9, TASK_ALIGN, ST_OK)
-    d_mm, alpha01 = struct.unpack("<hh", body)
-    assert abs(d_mm) <= 1 and alpha01 == 0
+    assert len(body) == 6
+    x_mm, y_mm, yaw01 = struct.unpack("<hhh", body)
+    assert abs(x_mm) <= 1 and yaw01 == 0
+    assert abs(y_mm - 600) <= 1, f"y={y_mm}，应当是 l"
 
 
-def test_align_solves_the_offset_direction():
-    """主圆偏向车外（mm +y）时 α 必须为正；偏向车头（+x）时 d 为正。"""
+def test_pose_yaw_follows_the_line_of_centres():
+    """连线相对画面左逆时针转 10°，解出的 yaw 就是 10°。"""
     link = FakeLink()
-    scene = SimScene(ring_body=(120.0, 80.0), jitter_mm=0.0)
-    fsm = _fsm(link, scene)
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), circle_yaw_deg=10.0,
+                              jitter_mm=0.0))
+    link.push(_pose_req())
     fsm.step(0.0)
 
-    d_mm, alpha01 = struct.unpack("<hh", _parse(link.last())[3])
-    assert alpha01 > 0, "y 为正（朝车外）时臂 yaw 应为正"
-    assert d_mm > 0, "目标在车头前方时车要往前挪"
+    _x, _y, yaw01 = _pose_body(link)
+    assert abs(yaw01 - 100) <= 2, f"yaw={yaw01 / 10.0}°，应为 10°"
 
 
-def test_align_end_to_end_matches_the_arm_geometry():
-    """端到端：解出的 d 与 α 代回正解，必须落在主圆**在电机坐标系里的位置**上。
+def test_pose_180_degree_ambiguity_picks_the_smaller_yaw():
+    """三圆绕中间圆转 180° 后与原来一样，所以有 170° 与 -10° 两个候选。
 
-    ``ring_body`` 是相对相机光轴的偏移，而相机在臂末端。所以主圆的绝对位置是
-    ``(l·cos α + dx, l·sin α + dy)``，不是 ``(dx, dy)``——漏掉相机自身那一项，
-    结果会稳定地少一整条臂长。
+    纠正场景下误差不至于大到让 yaw 翻过去，因此必须取 |yaw| 小的那个。
     """
-    import math
-
     link = FakeLink()
-    # 尺度自洽：外径 120mm / 像素直径 120px = 1mm/px，画面也是 1mm/px 渲染的。
-    scene = SimScene(ring_body=(200.0, 150.0), jitter_mm=0.0, mm_per_px=1.0,
-                     ring_radius_px=60.0)
-    fsm = _fsm(link, scene)
-    fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), circle_yaw_deg=170.0,
+                              jitter_mm=0.0))
+    link.push(_pose_req())
     fsm.step(0.0)
 
-    d_mm, alpha01 = struct.unpack("<hh", _parse(link.last())[3])
-    a = math.radians(alpha01 / 10.0)
-    assert abs(d_mm + 600.0 * math.cos(a) - (600.0 + 200.0)) < 2.0
-    assert abs(600.0 * math.sin(a) - 150.0) < 2.0
+    _x, _y, yaw01 = _pose_body(link)
+    assert abs(yaw01 + 100) <= 2, f"yaw={yaw01 / 10.0}°，应取 -10° 而不是 170°"
 
 
-def test_align_uses_ring_outer_diameter_for_the_scale():
-    """尺度必须来自主圆外圈实测，而不是外参里的标定值。
-
-    外径 120mm、画面里半径 30px（直径 60px）→ 2mm/px。主圆偏离光轴 50mm，
-    画面里是 50px；按实测 2mm/px 换出 100mm，按标定 1mm/px 只有 50mm。
-    """
+def test_pose_subtracts_the_machine_offset():
+    """machine 原点相对 body 原点有偏移时，body 的坐标要跟着挪。"""
     link = FakeLink()
-    scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
-                     ring_radius_px=30.0)
-    fsm = _fsm(link, scene)
-    fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm.cfg["circle"]["diff_x"] = 30.0
+    fsm.cfg["circle"]["diff_y"] = 40.0
+    link.push(_pose_req(l_mm=600))
     fsm.step(0.0)
 
-    d_mm, _alpha = struct.unpack("<hh", _parse(link.last())[3])
-    # 主圆绝对位置 = 600 + 100 = 700，d = 700 − 600 = 100；
-    # 若误用标定值 1mm/px，d 会只有 50。
-    assert abs(d_mm - 100.0) < 2.0, f"d={d_mm}，尺度没用外圈实测"
-    entry = [e for e in fsm.log_events if e[0] == "ALIGN"][0]
-    assert entry[4] == GRADE_GOOD, "外圈实测成功时质量档应为 GOOD"
+    x_mm, y_mm, _yaw = _pose_body(link)
+    # D = (diff_x, diff_y - l) = (30, -560)；body = 相机 - D = (-30, 560)
+    assert abs(x_mm + 30) <= 1, f"x={x_mm}"
+    assert abs(y_mm - 560) <= 1, f"y={y_mm}"
 
 
-def test_align_falls_back_to_height_based_scale():
-    """外圈太小量不出尺度时，用请求里的相机高度按 h / focal_px 现算。
-
-    SimScene 的 focal_px = 600mm / 1.0mm/px = 600px。请求报 h=600mm，所以
-    算出的尺度正好是 1.0mm/px，与画面渲染一致——d 应当和用外圈实测时一样。
-    """
+def test_pose_without_three_circles_reports_not_ready():
+    """画面里没有三个圆时必须明确报「没准备好」，不能拿 (0,0) 当答案。"""
     link = FakeLink()
-    scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
-                     ring_radius_px=1.0)     # 半径 1px，低于门限
-    fsm = _fsm(link, scene)
-    fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
-    fsm.step(0.0)
-
-    status = _parse(link.last())[2]
-    assert status == ST_OK, "量不到外圈不等于测不到主圆"
-    d_mm, _alpha = struct.unpack("<hh", _parse(link.last())[3])
-    assert abs(d_mm - 50.0) < 2.0, f"d={d_mm}，高度换算的尺度不对"
-    entry = [e for e in fsm.log_events if e[0] == "ALIGN"][0]
-    assert entry[4] == GRADE_MID, "尺度来自高度换算，质量档应为 MID"
-
-
-def test_align_scale_follows_the_reported_height():
-    """相机升高一倍，同样的像素偏移对应的毫米数也翻倍——尺度不能是常数。
-
-    主圆在画面里固定偏 50px。h=600mm 时 focal_px=600 → 1.0mm/px → 50mm；
-    h=1200mm 时 → 2.0mm/px → 100mm。若代码用标定时的固定值，两次结果会一样，
-    那正是「升降一动就系统性偏」的现场故障。
-    """
-    def solve_at(height_mm):
-        link = FakeLink()
-        scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
-                         ring_radius_px=1.0, camera_height_mm=600.0)
-        fsm = _fsm(link, scene)
-        fsm.cfg["target"]["ring_outer_mm"] = 120.0
-        # 画面按 1.0mm/px 渲染：50mm 的偏移就是 50px，与高度无关。
-        link.push(_req(TASK_ALIGN,
-                       payload=struct.pack("<HHH", 600, 0, height_mm)))
-        fsm.step(0.0)
-        d_mm, _ = struct.unpack("<hh", _parse(link.last())[3])
-        return d_mm
-
-    near = solve_at(600)
-    far = solve_at(1200)
-    assert abs(near - 50.0) < 2.0, f"h=600 时 d={near}"
-    assert abs(far - 100.0) < 3.0, f"h=1200 时 d={far}，高度没进尺度换算"
-    assert far > near * 1.5, "高度翻倍时尺度必须跟着变"
-
-
-def test_align_with_zero_height_and_no_ring_radius_reports_not_ready():
-    """外圈量不到、高度又填 0：没有任何依据换算，必须回 ST_NOT_READY。
-
-    绝不能退回标定时的固定 scale_mm_per_px——那个值只在标定高度上成立。
-    """
-    link = FakeLink()
-    scene = SimScene(ring_body=(50.0, 0.0), jitter_mm=0.0, mm_per_px=1.0,
-                     ring_radius_px=1.0)
-    fsm = _fsm(link, scene)
-    fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 0)))
-    fsm.step(0.0)
-
-    status = _parse(link.last())[2]
-    assert status == ST_NOT_READY, "没有高度也没有外圈时不能给出 d"
-
-
-def test_align_without_a_ring_reports_not_ready():
-    """画面里没有主圆时必须明确报「没准备好」，不能拿 (0,0) 当答案。"""
-    link = FakeLink()
-    fsm = _fsm(link, SimScene(ring_body=None))
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
+    fsm = _fsm(link, SimScene(circle_origin_mm=None))
+    link.push(_pose_req())
     fsm.step(0.0)
 
     echo, task, status, body = _parse(link.last())
     assert (task, status) == (TASK_ALIGN, ST_NOT_READY)
-    assert body == struct.pack("<hh", 0, 0), "正文仍要有 4 字节，但值为 0"
-    assert any(e[0] == "ALIGN_NO_RING" for e in fsm.log_events)
+    assert body == struct.pack("<hhh", 0, 0, 0), "正文仍要有 6 字节，但值为 0"
+    assert any(e[0] == "POSE_FAIL" for e in fsm.log_events)
 
 
-def test_align_without_scale_reports_not_ready():
-    """外圈量不到、又没有外参时，不许拿 1.0mm/px 这种假设值硬算。
-
-    尺度错了的结果形状与方向都对、只有大小错——电控照着挪会越挪越偏，
-    全程还不报错。宁可回「没准备好」。
-    """
+def test_pose_with_zero_height_reports_not_ready():
+    """h 填 0 视同没量到：算不出预测半径，也就没有依据筛圆。"""
     link = FakeLink()
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    link.push(_pose_req(h_mm=0))
+    fsm.step(0.0)
 
-    class TinyRing:
-        center = (320.0, 240.0)
-        radius_px = 1.0            # 低于 mm_per_px_from_ring 的 2px 门限
-        ring_count = 3
+    assert _parse(link.last())[2] == ST_NOT_READY
+    assert any(e[0] == "POSE_NO_HEIGHT" for e in fsm.log_events)
 
+
+def test_pose_without_focal_reports_not_ready():
+    """没有 focal_px 就没法预测半径，也没有尺度可校验，一律回「没准备好」。"""
+    link = FakeLink()
     perceive = {
-        "ring": lambda: TinyRing(),
+        "targets": lambda: [],
         "qr": lambda: None,
         "turntable": lambda: ((), 1.0),
-        "mm_per_px": None,          # 没有外参
+        "mm_per_px": None,
         "frame_size": lambda: (640, 480),
     }
     fsm = MatchFSM(_cfg(), link, perceive)
-    fsm.cfg["target"]["ring_outer_mm"] = 120.0
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
+    link.push(_pose_req())
     fsm.step(0.0)
 
-    echo, task, status, body = _parse(link.last())
-    assert (task, status) == (TASK_ALIGN, ST_NOT_READY)
-    assert body == struct.pack("<hh", 0, 0)
-    assert any(e[0] == "ALIGN_NO_SCALE" for e in fsm.log_events)
-    assert not any(e[0] == "ALIGN" for e in fsm.log_events), "不该产出一个假的解"
+    assert _parse(link.last())[2] == ST_NOT_READY
+    assert any(e[0] == "POSE_NO_FOCAL" for e in fsm.log_events)
 
 
-def test_align_out_of_reach_reports_unsolvable():
-    """横向超出臂长：明确报无解，让电控自己决定挪车。"""
+def test_pose_scale_mismatch_reports_not_ready():
+    """配置里的半径与画面不符时，实测尺度与 高度/焦距 会对不上。
+
+    这种错不拦住的话，位置会整体按比例偏而方向完全正常，现场极难发现。
+    """
     link = FakeLink()
-    fsm = _fsm(link, SimScene(ring_body=(0.0, 900.0), jitter_mm=0.0))
-    link.push(_req(TASK_ALIGN, payload=struct.pack("<HHH", 600, 0, 600)))
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm.cfg["circle"]["r_mm"] = 70.0        # 画面里是 60mm
+    link.push(_pose_req())
     fsm.step(0.0)
+
+    assert _parse(link.last())[2] == ST_NOT_READY
+    assert any(e[0] == "POSE_FAIL" and "focal_px" in str(e[2])
+               for e in fsm.log_events)
+
+
+def test_pose_wrong_spacing_reports_unsolvable():
+    """认到了三个圆，但间距与配置对不上：测到了但不可信，重试没意义。"""
+    link = FakeLink()
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm.cfg["circle"]["spacing_mm"] = 260.0   # 画面里是 200mm
+    link.push(_pose_req())
+    fsm.step(0.0)
+
     assert _parse(link.last())[2] == ST_UNSOLVABLE
+    assert not any(e[0] == "POSE" for e in fsm.log_events), "不该产出一个假的解"
+
+
+def test_pose_radius_filter_rejects_wrong_sized_circles():
+    """半径离预测值太远的圆一律舍去：h 报大一倍时，三个圆就都认不出来了。"""
+    link = FakeLink()
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    link.push(_pose_req(h_mm=1200))
+    fsm.step(0.0)
+
+    assert _parse(link.last())[2] == ST_NOT_READY
+    assert any(e[0] == "POSE_FAIL" and "不足 3 个" in str(e[2])
+               for e in fsm.log_events)
 
 
 # ---------- 请求校验 ----------
@@ -476,7 +435,7 @@ def test_unknown_task_code_is_a_bad_request():
 def test_wrong_payload_length_is_a_bad_request():
     link = FakeLink()
     fsm = _fsm(link)
-    link.push(Frame(1, CMD_REQUEST, bytes((TASK_ALIGN, 1, 2))))   # 应为 7 字节
+    link.push(Frame(1, CMD_REQUEST, bytes((TASK_ALIGN, 1, 2))))   # 应为 5 字节
     fsm.step(0.0)
     assert _parse(link.last())[2] == ST_BAD_REQUEST
 
@@ -594,7 +553,7 @@ def test_same_seq_with_different_content_is_a_new_request():
     link.push(_req(TASK_SCAN, seq=5))
     fsm.step(0.0)
 
-    link.push(_req(TASK_ALIGN, seq=5, payload=struct.pack("<HHH", 600, 0, 600)))
+    link.push(_req(TASK_ALIGN, seq=5, payload=struct.pack("<HH", 600, 600)))
     fsm.step(0.1)
     assert _parse(link.last())[1] == TASK_ALIGN, "不同任务不能被当成重发"
 
@@ -631,10 +590,10 @@ def test_every_result_length_matches_the_contract():
     from src.core.protocol import RES_LEN
 
     link = FakeLink()
-    fsm = _fsm(link, SimScene(qr_at_frame=1, ring_body=(0.0, 0.0)))
+    fsm = _fsm(link, SimScene(qr_at_frame=1, circle_origin_mm=(0.0, 0.0)))
     link.push(_req(TASK_SCAN, seq=1))
     fsm.step(0.0)
-    link.push(_req(TASK_ALIGN, seq=2, payload=struct.pack("<HHH", 600, 0, 600)))
+    link.push(_req(TASK_ALIGN, seq=2, payload=struct.pack("<HH", 600, 600)))
     fsm.step(0.1)
 
     seen = {}
@@ -650,7 +609,7 @@ def test_requests_are_validated_against_req_len():
     载荷多一字节必须被拒；对本来就有载荷的任务，少一字节也要被拒。
     """
     link = FakeLink()
-    fsm = _fsm(link, SimScene(qr_at_frame=1, ring_body=(0.0, 0.0)))
+    fsm = _fsm(link, SimScene(qr_at_frame=1, circle_origin_mm=(0.0, 0.0)))
     for task, want in REQ_LEN.items():
         bad_lengths = {want}                       # 多一字节（want 含任务码）
         if want > 1:
@@ -665,8 +624,48 @@ def test_requests_are_validated_against_req_len():
 def test_correct_length_is_accepted():
     """长度正确的请求必须被服务，不能因为校验写严了而一律拒绝。"""
     link = FakeLink()
-    fsm = _fsm(link, SimScene(qr_at_frame=1, ring_body=(0.0, 0.0)))
+    fsm = _fsm(link, SimScene(qr_at_frame=1, circle_origin_mm=(0.0, 0.0)))
     for task, want in REQ_LEN.items():
         link.push(Frame(1, CMD_REQUEST, bytes((task,)) + bytes(want - 1)))
         fsm.step(0.0)
         assert _parse(link.last())[2] != ST_BAD_REQUEST, f"任务 {task} 被误拒"
+
+
+# ---------- 过程可见（--trace） ----------
+
+def test_fsm_keeps_the_last_pose_for_the_overlay():
+    link = FakeLink()
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    assert fsm.last_pose is None
+    link.push(_pose_req())
+    fsm.step(0.0)
+    assert fsm.last_pose is not None and fsm.last_pose.ok
+    assert fsm.last_pose.trace, "最近一次解算要带着完整过程，叠加图才画得出来"
+
+
+def test_trace_printer_gets_the_pose_before_the_result_is_sent():
+    """过程要先于结果帧打印，否则终端里结果行会跑到过程前面。"""
+    seen = []
+    link = FakeLink()
+    fsm = _fsm(link, SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0))
+    fsm.trace_printer = lambda pose: seen.append(len(link.sent))
+    link.push(_pose_req())
+    fsm.step(0.0)
+    assert seen == [0], "打印过程时结果帧还没发出去"
+
+
+def test_trace_printer_also_fires_when_the_pose_fails():
+    """失败时也要有过程：现场正是靠它才知道卡在哪一步。"""
+    seen = []
+    link = FakeLink()
+    fsm = _fsm(link, SimScene(circle_origin_mm=None))
+    fsm.trace_printer = seen.append
+    link.push(_pose_req())
+    fsm.step(0.0)
+    assert len(seen) == 1 and not seen[0].ok
+    assert seen[0].trace[-1].stage == "result"
+
+
+def test_trace_is_off_by_default():
+    fsm = _fsm(FakeLink())
+    assert fsm.trace_printer is None

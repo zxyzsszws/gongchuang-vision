@@ -1,4 +1,4 @@
-"""通信演示页与实现的一致性对账（`docs/v2.2.0-comm-demo.html`）。
+"""通信演示页与实现的一致性对账（`docs/v2.3.0-comm-demo.html`）。
 
 演示页是给电控组看的「一眼看懂」材料，很容易在协议改动后忘记同步。
 这里把它里面写死的常量与表逐项对回 `protocol.py`，避免演示页变成
@@ -21,7 +21,7 @@ from src.core.protocol import (CMD_REQUEST, CMD_RESULT, ID_FIELD_LEN, REQ_LEN,
                                RES_LEN, TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE,
                                HEADER_LEN, TAIL_LEN)
 
-DEMO = Path(__file__).resolve().parent.parent / "docs" / "v2.2.0-comm-demo.html"
+DEMO = Path(__file__).resolve().parent.parent / "docs" / "v2.3.0-comm-demo.html"
 
 
 @pytest.fixture(scope="module")
@@ -42,12 +42,12 @@ def test_demo_command_codes_match_implementation(demo_text):
 
 
 def test_demo_no_retired_command_codes(demo_text):
-    """演示页只该出现 V2.2.0 的两条命令码。"""
+    """演示页只该出现现行协议的两条命令码。"""
     found = set(re.findall(r"0x00[0-9A-Fa-f]{2}\b", demo_text))
     allowed = {f"0x{CMD_REQUEST:04X}", f"0x{CMD_RESULT:04X}"}
     # 允许 0x8C / 0x8408 之类的 CRC 多项式常量（不是命令码，形如 0x0xxx 的才检查）
     unexpected = {c for c in found if c not in allowed}
-    assert not unexpected, f"演示页里出现了非 V2.2.0 的命令码：{sorted(unexpected)}"
+    assert not unexpected, f"演示页里出现了非现行协议的命令码：{sorted(unexpected)}"
 
 
 def test_demo_task_codes_match_implementation(demo_text):

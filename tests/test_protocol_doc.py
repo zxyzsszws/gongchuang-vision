@@ -1,4 +1,4 @@
-"""协议文档（`docs/protocol-v2.2.0.md`）与实现的一致性对账。
+"""协议文档（`docs/protocol-v2.3.0.md`）与实现的一致性对账。
 
 文档是交给电控组实现的契约，一旦与代码不符就是事故。这里做六类校验：
 
@@ -23,7 +23,7 @@ import pytest
 from src.core import protocol as P
 from src.core.protocol import Frame, decode_frame, encode
 
-DOC = Path(__file__).resolve().parent.parent / "docs" / "protocol-v2.2.0.md"
+DOC = Path(__file__).resolve().parent.parent / "docs" / "protocol-v2.3.0.md"
 
 
 def i16(v):
@@ -139,7 +139,7 @@ def test_each_task_has_a_field_table_and_a_struct(doc_text):
     for task, caption in (
         (P.TASK_SCAN, "任务码 1：扫码"),
         (P.TASK_TURNTABLE, "任务码 2：转盘取料点此刻的颜色"),
-        (P.TASK_ALIGN, "任务码 3：对准主圆"),
+        (P.TASK_ALIGN, "任务码 3：车身位姿"),
     ):
         sec = doc_text.split(caption, 1)[1]
         assert "请求（任务码" in sec, f"任务 {task} 缺请求表标题"
@@ -154,14 +154,15 @@ def test_task_1_payload_offsets(doc_text):
     assert sum(offsets.values()) == P.RES_LEN[P.TASK_SCAN]
 
 
-def test_task_3_payload_is_only_d_and_alpha(doc_text):
-    """对准结果只有 d 与 α：目标点坐标与质量位域都已下架。"""
+def test_task_3_payload_is_x_y_and_yaw(doc_text):
+    """位姿结果只有 x、y 与 yaw：目标点坐标与质量位域都不在契约里。"""
     rows = _table(doc_text, "表 1-10.2 结果（任务码 3）")
     offsets = {int(r[0]): int(r[1]) for r in rows}
-    assert offsets == {0: 3, 3: 2, 5: 2}
+    assert offsets == {0: 3, 3: 2, 5: 2, 7: 2}
     assert sum(offsets.values()) == P.RES_LEN[P.TASK_ALIGN]
-    assert "target_x" not in doc_text.split("## 1.4", 1)[0]
-    assert "target_y" not in doc_text.split("## 1.4", 1)[0]
+    head = doc_text.split("## 1.4", 1)[0]
+    for gone in ("target_x", "target_y", "shift_x"):
+        assert gone not in head
 
 
 def test_task_2_result_carries_only_a_colour(doc_text):
@@ -171,22 +172,17 @@ def test_task_2_result_carries_only_a_colour(doc_text):
     assert sum(offsets.values()) == P.RES_LEN[P.TASK_TURNTABLE]
 
 
-def test_align_request_carries_l_alpha_and_height(doc_text):
-    """请求必须带 l、α 与相机高度 h。
-
-    h 不是可选项：尺度与高度成正比，固定 mm/px 只在标定高度上成立。少了它，
-    外圈量不到时视觉只能回 ST_NOT_READY。
-    """
+def test_pose_request_carries_l_and_height_but_no_yaw(doc_text):
+    """请求只带 l 与相机高度 h；臂 yaw 已经不在请求里。"""
     rows = _table(doc_text, "表 1-10.1 请求（任务码 3）")
     names = [r[2] for r in rows]
     assert any("伸出长度" in n for n in names), "请求里必须有 l"
-    assert any("yaw" in n for n in names), "请求里必须有 α"
     assert any("高度" in n for n in names), "请求里必须有相机高度 h"
     assert sum(int(r[1]) for r in rows) == P.REQ_LEN[P.TASK_ALIGN]
     sec = doc_text.split("表 1-10.1", 1)[1].split("表 1-10.2", 1)[0]
     assert "uint16_t arm_length;" in sec
-    assert "int16_t arm_yaw;" in sec
     assert "uint16_t camera_height;" in sec
+    assert "arm_yaw" not in sec, "请求里不该再有臂 yaw"
 
 
 # ---------- 3. 样例字节 ----------
@@ -424,13 +420,15 @@ def test_timing_table_matches_config(doc_text):
             f"时序表里 {key} 的值不是 {cfg['timing'][key]}s"
 
 
-def test_appendix_defines_only_the_motor_frame(doc_text):
-    """任务码 3 只用电机坐标系；附录二只该定义这一个坐标系。"""
+def test_appendix_defines_the_four_frames_with_one_orientation(doc_text):
+    """附录二必须写清四个坐标系，且明确它们朝向相同——否则电控无从下手。"""
     sec = doc_text.split("附录二：坐标系与角度约定", 1)[1].split("# 附录三", 1)[0]
-    assert "一、电机坐标系" in sec
-    # 不应再出现其他坐标系的定义
+    assert "朝向完全相同" in sec
+    for frame in ("camera", "machine", "body", "circle"):
+        assert frame in sec, f"附录二缺 {frame} 坐标系"
+    assert "水平向左" in sec and "垂直向下" in sec and "朝上" in sec
+    assert "逆时针为正" in sec, "yaw 的正方向必须写清"
     assert "场地坐标系" not in sec
-    assert "车身坐标系" not in sec
 
 
 def test_doc_does_not_leak_visual_algorithms(doc_text):

@@ -1,4 +1,4 @@
-"""MatchFSM：视觉单元的主状态机（V2.2.0 语义）。
+"""MatchFSM：视觉单元的主状态机（V2.3.0 语义）。
 
 ## 分工
 
@@ -17,9 +17,9 @@
 |---|---|---|
 | 1 | 任务计划 | 读二维码，自检后回 16 字节 |
 | 2 | 转盘取料点的颜色 | 连续取帧，判定停稳后回颜色 |
-| 3 | 对准主圆 | 量一帧主圆，回 d 与 α |
+| 3 | 车身在 circle sys 里的位姿 | 认三个共线圆，解出 (x, y) 与 yaw |
 
-任务 2 与 3 的差别在于**要不要等**：对准是「电控已停稳，量一帧就行」，
+任务 2 与 3 的差别在于**要不要等**：位姿是「电控已停稳，量一帧就行」，
 转盘取料是「电控已经把臂悬停住，等转盘停到取料点」——所以后者要在多帧之间
 维持判定状态，直到停稳或者超时。
 
@@ -32,12 +32,10 @@
 为什么现在不需要「视觉重发」：视觉是应答方，它一发完就没事了；要不要重发由
 电控决定。这样整条链路里只有**一个**重试者，不会出现两边同时重发、互相看错。
 """
-import math
 import struct
 
-from ..algorithms.arm import (GRADE_BAD, GRADE_GOOD, GRADE_MID, AlignSolution,
-                              mm_per_px_from_height, mm_per_px_from_ring,
-                              no_target_solution, scale_offset, solve_align)
+from ..algorithms.circle_pose import (GRADE_BAD, CirclePose, TraceStep,
+                                       solve_circle_pose)
 from ..algorithms.turntable import make_strategy
 from ..core.protocol import (CMD_REQUEST, CMD_RESULT, REQ_LEN, RES_LEN,
                              ST_BAD_REQUEST, ST_NOT_READY, ST_OK, TASK_ALIGN,
@@ -49,8 +47,9 @@ STATES = ["SERVICE", "SAFESTOP"]
 # 默认取料点在画面光学中心；配置里可用 turntable.pick_point_mm 覆盖。
 _DEFAULT_PICK_POINT = (0.0, 0.0)
 _DEFAULT_MATERIAL_RADIUS_MM = 25.0
-# 主圆外圈直径的缺省值（mm）。必须与赛场上量到的实物一致，否则尺度整体偏。
-_DEFAULT_RING_OUTER_MM = 120.0
+# 三个圆外圈半径的缺省值（mm）。必须与赛场上量到的实物一致，否则尺度整体偏。
+_DEFAULT_CIRCLE_R_MM = 60.0
+_DEFAULT_CIRCLE_SPACING_MM = 200.0
 
 
 class MatchFSM:
@@ -65,6 +64,10 @@ class MatchFSM:
 
         self._seq = 0
         self._bad_requests = 0
+        # 最近一次三圆位姿的结果：给调试叠加图画过程用，不参与任何判定
+        self.last_pose = None
+        # 传一个可调用对象进来就会在每次解算后拿到完整过程（--trace）
+        self.trace_printer = None
         # 正在处理、还没到条件的请求：只允许一个（电控一次只等一件事）
         self._job = None
         # 当前在处理的请求的 (seq, 载荷)，用于给结果构造去重键
@@ -220,7 +223,7 @@ class MatchFSM:
     def _job_started(self, msg, now):
         task = msg.task
         if task == TASK_ALIGN:
-            return self._do_align(msg, now)
+            return self._do_pose(msg, now)
         if task == TASK_SCAN:
             return self._start_scan(msg, now)
         if task == TASK_TURNTABLE:
@@ -321,90 +324,71 @@ class MatchFSM:
             return self._send_result(TASK_TURNTABLE, ST_NOT_READY, b"",
                                      job.msg.seq, now)
 
-    # ---------- 任务 3：对准主圆 ----------
+    # ---------- 任务 3：三圆位姿 ----------
 
-    def _do_align(self, msg, now):
-        """量一帧主圆，立刻回 d 与 α。电控此时已静止，等结果就行。
+    def _do_pose(self, msg, now):
+        """认三个共线圆，解出 body 原点在 circle sys 里的 (x, y) 与 yaw。
 
-        注意「相机在哪」：相机装在臂末端，所以画面量到的偏移是**相对相机**的，
-        要加上相机自身在电机坐标系里的位置才能得到主圆的绝对位置：
+        请求只带 l 与 h：``l`` 是臂伸出长度、``h`` 是相机相对 machine 原点的高度。
+        相机离地高度 ``H = h + diff_z``（body 原点在地面上），它有两个用处——
+        预测圆的像素半径（半径过滤）与校验尺度。
 
-            相机位置 = (l·cos α, l·sin α)
-            主圆位置 = 相机位置 + R(α)·(测得偏移)
-
-        漏掉相机位置那一项是这一层最容易犯的错：结果会稳定地偏 −l 那么远，
-        看起来「有输出」，实际上让车永远差一整条臂长。
-
-        尺度还要用上电控报来的相机高度 h：外圈量得到时以外圈实测为准（更准、与
-        高度无关），量不到时按 ``h / focal_px`` 现算。h 为 0 说明电控没填，此时
-        不能用标定时的固定值顶替——那个值只在标定高度上成立。
+        四个坐标系朝向完全相同（X = 画面左、Y = 画面下、Z = 朝上），所以相机
+        相对 body 原点的偏移就是 ``(diff_x, diff_y - l, H)``，臂沿 -Y 伸出。
         """
-        l_mm, alpha01, height_mm = struct.unpack("<HHH", msg.payload[:6])
-        state_l = float(l_mm)
-        # α 用补码传：0.1° 的有符号值（文档附录二第二节）
-        state_a = math.radians((alpha01 - 65536 if alpha01 >= 32768 else alpha01) / 10.0)
-
-        obs = self._perceive("ring")
-        obs = obs() if callable(obs) else None
-        if obs is None:
-            self.counts[TASK_ALIGN] += 1
-            self.log_events.append(("ALIGN_NO_RING", msg.seq, now))
-            return self._reply_align(no_target_solution(), msg.seq, now)
-
-        mm_per_px, grade = self._align_scale(obs.radius_px, height_mm)
-        if mm_per_px is None:
-            # 外圈量不到、也没有外参：没有任何依据能把像素换成毫米。
-            # 拿假设值硬算给出的位置大小全错，电控照着挪只会越挪越偏。
-            self.counts[TASK_ALIGN] += 1
-            self.log_events.append(("ALIGN_NO_SCALE", msg.seq, now))
-            return self._reply_align(no_target_solution(), msg.seq, now)
-
-        # 主圆相对光学中心的像素偏移 → 毫米。y 轴取反：图像 y 朝下，电机系 y 朝外。
-        size = self._frame_size()
-        cx, cy = (size[0] / 2.0, size[1] / 2.0) if size else (0.0, 0.0)
-        off_px = (obs.center[0] - cx, -(obs.center[1] - cy))
-        dx, dy = scale_offset(off_px, mm_per_px)
-
-        # 相机随臂转过 α，所以相机系里的偏移也要转同样的角度才对得上电机系。
-        ca, sa = math.cos(state_a), math.sin(state_a)
-        target = (state_l * ca + dx * ca - dy * sa,
-                  state_l * sa + dx * sa + dy * ca)
-
-        sol = solve_align(target, state_l, grade=grade)
+        l_mm, height_mm = struct.unpack("<HH", msg.payload[:4])
+        circle = self.cfg.get("circle") or {}
+        diff = (float(circle.get("diff_x", 0.0)),
+                float(circle.get("diff_y", 0.0)),
+                float(circle.get("diff_z", 0.0)))
+        cam_h = float(height_mm) + diff[2]
         self.counts[TASK_ALIGN] += 1
-        self.log_events.append(
-            ("ALIGN", round(sol.d_mm, 2), round(sol.alpha_deg, 3),
-             sol.status, grade, round(mm_per_px, 4), msg.seq, now))
-        return self._reply_align(sol, msg.seq, now)
 
-    def _align_scale(self, radius_px, height_mm=None):
-        """尺度与质量档：优先主圆外圈实测；退回「高度 ÷ 焦距」；都没有返回 None。
+        if cam_h <= 0.0:
+            # h 填 0 视同没量到：算不出预测半径，也就没有任何依据筛圆。
+            self.log_events.append(("POSE_NO_HEIGHT", msg.seq, now))
+            return self._finish_pose(
+                _no_pose("h 填 0，算不出预测半径"), msg.seq, now)
 
-        三种情况的区别：
-        - 外圈量到了 → 实测尺度，质量档 ``GRADE_GOOD``；
-        - 外圈量不到但有相机高度与焦距 → 按 ``h / focal_px`` 现算，降为 ``GRADE_MID``
-          （它依赖光轴垂直、畸变小、h 准确，不假装和外圈实测一样准）；
-        - 两者都没有 → 返回 ``None``。此时**没有任何依据**把像素换成毫米，调用方
-          必须回 ``ST_NOT_READY``，绝不能拿 1.0mm/px 或标定时的固定值充数。
-        """
-        outer_mm = float((self.cfg.get("target") or {}).get(
-            "ring_outer_mm", _DEFAULT_RING_OUTER_MM))
-        try:
-            return mm_per_px_from_ring(radius_px, outer_mm), GRADE_GOOD
-        except (ValueError, TypeError):
-            pass
-
-        # 外圈量不到：用高度换算。焦距是标定出来的常数，只跟镜头与分辨率有关；
-        # 高度每次请求都带，所以升降动过也不会用错尺度。
         focal_px = self._perceive("focal_px")
-        if callable(focal_px):
-            focal_px = focal_px()
-        if height_mm is not None and isinstance(focal_px, (int, float)):
-            try:
-                return (mm_per_px_from_height(height_mm, focal_px), GRADE_MID)
-            except (ValueError, TypeError):
-                pass
-        return None, GRADE_BAD
+        focal_px = focal_px() if callable(focal_px) else focal_px
+        if not isinstance(focal_px, (int, float)) or float(focal_px) <= 0.0:
+            self.log_events.append(("POSE_NO_FOCAL", msg.seq, now))
+            return self._finish_pose(
+                _no_pose("外参里没有 focal_px，认不出那三个圆"), msg.seq, now)
+
+        targets = self._perceive("targets")
+        targets = targets() if callable(targets) else targets
+
+        pose = solve_circle_pose(
+            list(targets or ()), self._frame_size(),
+            r_mm=float(circle.get("r_mm", _DEFAULT_CIRCLE_R_MM)),
+            spacing_mm=float(circle.get("spacing_mm",
+                                        _DEFAULT_CIRCLE_SPACING_MM)),
+            focal_px=float(focal_px), camera_height_mm=cam_h,
+            arm_l_mm=float(l_mm), diff=diff,
+            radius_tol=float(circle.get("radius_tol", 0.15)),
+            spacing_tol=float(circle.get("spacing_tol", 0.10)),
+            collinear_tol_px=float(circle.get("collinear_tol_px", 6.0)),
+            scale_tol=float(circle.get("scale_tol", 0.15)))
+
+        if pose.ok:
+            self.log_events.append(
+                ("POSE", round(pose.x_mm, 2), round(pose.y_mm, 2),
+                 round(pose.yaw_deg, 3), pose.grade,
+                 round(pose.mm_per_px, 4), msg.seq, now))
+        else:
+            self.log_events.append(
+                ("POSE_FAIL", pose.status, pose.detail.get("why", ""),
+                 msg.seq, now))
+        return self._finish_pose(pose, msg.seq, now)
+
+    def _finish_pose(self, pose, echo_seq, now):
+        """记下最近一次解算、按需把过程交给 ``trace_printer``，再回结果帧。"""
+        self.last_pose = pose
+        if self.trace_printer is not None:
+            self.trace_printer(pose)
+        return self._reply_pose(pose, echo_seq, now)
 
     def _perceive(self, key):
         """取 perceive 里的一个入口。dict 与对象两种都支持。
@@ -427,9 +411,12 @@ class MatchFSM:
         except (AttributeError, TypeError):
             return None
 
-    def _reply_align(self, sol: AlignSolution, echo_seq, now):
-        payload = struct.pack("<hh", _i16(sol.d_mm), _angle01(sol.alpha_deg))
-        return self._send_result(TASK_ALIGN, sol.status, payload, echo_seq, now)
+    def _reply_pose(self, pose, echo_seq, now):
+        """结果体：x(2) + y(2) + yaw(2)，单位 mm 与 0.1°，都是有符号 int16。"""
+        payload = struct.pack("<hhh", _i16(pose.x_mm), _i16(pose.y_mm),
+                              _angle01(pose.yaw_deg))
+        return self._send_result(TASK_ALIGN, pose.status, payload, echo_seq,
+                                 now)
 
     # ---------- 终态 ----------
 
@@ -456,6 +443,12 @@ class _Job:
         self.started = started
         self.timeout_s = timeout_s
         self.last_poll = None
+
+
+def _no_pose(why="没有可用的依据"):
+    """拿不到任何依据时的空解：状态「没准备好」，正文全 0。"""
+    return CirclePose(status=ST_NOT_READY, grade=GRADE_BAD,
+                      trace=(TraceStep("result", False, ("→ ST_NOT_READY：" + why,)),))
 
 
 def _i16(v):

@@ -22,17 +22,18 @@ flowchart TB
     end
 
     subgraph L3["算法层 src/algorithms/（纯函数，不碰 I/O）"]
-        ARM["arm<br/>solve_align / mm_per_px_from_ring<br/>mm_per_px_from_height / scale_offset"]
+        CPOSE["circle_pose<br/>predict_radius_px / filter_by_radius<br/>solve_circle_pose"]
         TTALG["turntable<br/>make_strategy / SettleByMotion<br/>SettleByContainment / blobs_in_mm"]
-        RINGD["ring_detect<br/>detect_circles / cluster_concentric<br/>detect_targets / pick_main"]
+        RINGD["ring_detect<br/>detect_circles / cluster_concentric<br/>detect_dashed_targets<br/>detect_targets / pick_main"]
         OTHERS["color_detect / qr_decode / qr_parse<br/>geometry / types"]
     end
 
     subgraph L4["设备层 src/devices/"]
-        VIS["VisionPerceive<br/>qr() / turntable() / ring()<br/>mm_per_px / focal_px / preview()"]
-        SIM["SimScene<br/>qr() / turntable() / ring()<br/>advance(dt) / frame() / preview()"]
+        VIS["VisionPerceive<br/>qr() / turntable() / targets()<br/>mm_per_px / focal_px / preview()"]
+        SIM["SimScene<br/>qr() / turntable() / targets()<br/>advance(dt) / frame()"]
         DBG["debugview<br/>DebugView / draw / hud_lines<br/>apply_params（默认关闭）"]
         LINK["MockMcu<br/>request_scan / turntable / align<br/>tick / poll / send"]
+        SELF["selfdrive.SelfDriveLink<br/>--debug-task 时顶替电控<br/>不打开串口"]
         SER["SerialLink<br/>pyserial + StreamDecoder"]
         CAM["camera<br/>USBCamera / VideoFile<br/>ImageFolder / MultiCamera"]
     end
@@ -50,6 +51,7 @@ flowchart TB
     RUN -->|"构造"| FSM
     RUN -->|"sim"| SIM
     RUN -->|"sim"| LINK
+    RUN -->|"--debug-task"| SELF
     RUN -->|"live/replay"| SER
     RUN -->|"live/replay"| VIS
     RUN --> LOG
@@ -58,7 +60,7 @@ flowchart TB
     FSM --> PLAN
     FSM -->|"perceive[key]"| VIS
     FSM -->|"perceive[key]"| SIM
-    FSM --> ARM
+    FSM --> CPOSE
     FSM --> TTALG
 
     RUN -->|"debug_view.enabled 或 --debug"| DBG
@@ -98,9 +100,8 @@ flowchart TB
 
     SCAN["_start_scan / _poll_scan"]
     TT["_start_turntable / _poll_turntable"]
-    ALIGN["_do_align(msg, now)"]
-    ASCALE["_align_scale(radius_px, h)"]
-    RALIGN["_reply_align(sol, echo, now)"]
+    POSE["_do_pose(msg, now)<br/>读 l、h 与 circle 段"]
+    RPOSE["_reply_pose(pose, echo, now)"]
     SETTLEF["_make_settle()"]
 
     STEP --> DRAIN
@@ -116,7 +117,7 @@ flowchart TB
     BAD -->|"连续 max_bad_requests"| SAFE["进入 SAFESTOP"]
     BAD -->|"否则"| SEND
 
-    JOBSTART -->|"任务码 3"| ALIGN
+    JOBSTART -->|"任务码 3"| POSE
     JOBSTART -->|"任务码 1"| SCAN
     JOBSTART -->|"任务码 2"| TT
     ADVJOB -->|"任务码 1"| SCAN
@@ -125,12 +126,10 @@ flowchart TB
     SCAN --> PERC
     TT --> PERC
     TT --> SETTLEF
-    ALIGN --> PERC
-    ALIGN --> FRAMESIZE
-    ALIGN --> ASCALE
-    ALIGN --> RALIGN
-    ASCALE --> PERC
-    RALIGN --> SEND
+    POSE --> PERC
+    POSE --> FRAMESIZE
+    POSE --> RPOSE
+    RPOSE --> SEND
     RESEND --> SEND
 ```
 
@@ -138,17 +137,17 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    A["电控<br/>request_align(l, α, h)"]
+    A["电控<br/>request_align(l, h)"]
     B["MockMcu._request<br/>打包 Frame(seq, 0x0010)"]
     C["MatchFSM.step<br/>_drain → link.poll"]
-    D["_on_request<br/>校验 REQ_LEN[TASK_ALIGN] = 7"]
-    E["_do_align<br/>struct.unpack('&lt;HHH')"]
-    F["_perceive('ring')<br/>→ VisionPerceive.ring / SimScene.ring"]
-    G["_align_scale<br/>外圈实测 → h ÷ focal_px → None"]
-    H["scale_offset + R(α)<br/>再补相机位置 (l·cosα, l·sinα)"]
-    I["solve_align<br/>α = asin(y/l)，d = x − l·cosα"]
-    J["_reply_align<br/>struct.pack('&lt;hh')"]
-    K["_send_result<br/>补齐到 RES_LEN = 7"]
+    D["_on_request<br/>校验 REQ_LEN[TASK_ALIGN] = 5"]
+    E["_do_pose<br/>struct.unpack('&lt;HH')"]
+    F["_perceive('targets')<br/>→ VisionPerceive.targets / SimScene.targets"]
+    G["solve_circle_pose<br/>半径过滤 → 挑三圆 → 尺度与 yaw"]
+    H["_project<br/>body 口径 → circle 口径"]
+    I["cam − D<br/>D = (diff_x, diff_y − l, H)"]
+    J["_reply_pose<br/>struct.pack('&lt;hhh')"]
+    K["_send_result<br/>补齐到 RES_LEN = 9"]
     L["encode<br/>CRC8 帧头 + CRC16 整包"]
     M["电控收到 0x0011<br/>按 echo_seq 去重"]
 
@@ -156,27 +155,31 @@ flowchart LR
     M -->|"等不到就重发同一 seq"| C
 ```
 
-## 4. 尺度来源：两条任务、两种命运
+## 4. 任务码 3 的位姿解算：哪一步会拦住你
 
-这是整个系统里最容易出错的地方。任务码 3 有三条路，任务码 2 只有一条。
+四个坐标系朝向相同（X = 画面左、Y = 画面下、Z = 朝上），相机正对地面，所以成像是一次相似变换，不需要 PnP。真正容易出错的是下面这几道关。
 
 ```mermaid
 flowchart TB
-    subgraph T3["任务码 3：对准主圆"]
-        S1{"主圆外圈<br/>radius_px ≥ 2px?"}
-        S2["mm_per_px_from_ring<br/>外圈直径 ÷ 像素直径<br/>GRADE_GOOD"]
-        S3{"请求带 h<br/>且标定有 focal_px?"}
-        S4["mm_per_px_from_height<br/>h ÷ focal_px<br/>GRADE_MID"]
-        S5["返回 None<br/>→ ST_NOT_READY，GRADE_BAD"]
-        S6["scale_offset<br/>像素偏移 → 毫米"]
-        S7["solve_align<br/>→ d 与 α"]
-        S1 -->|是| S2
-        S1 -->|否| S3
-        S3 -->|是| S4
-        S3 -->|否| S5
-        S2 --> S6
-        S4 --> S6
-        S6 --> S7
+    subgraph T3["任务码 3：三圆位姿"]
+        S0{"有帧、有 focal_px、<br/>H = h + diff_z > 0?"}
+        S1["predict_radius_px<br/>rpx = f · r / H"]
+        S2["filter_by_radius<br/>保留 [(1−thr)·rpx, (1+thr)·rpx]"]
+        S3{"合格的圆 ≥ 3 个?"}
+        S4["实测尺度 k = r / 平均实测半径<br/>校验 |k ÷ (H/f) − 1| ≤ scale_tol"]
+        S5{"尺度自洽?"}
+        S6["_select_triple<br/>共线 + 相邻间距 = spacing_mm"]
+        S7{"找到一组?"}
+        S8["yaw = atan2(dv, −du)<br/>两个候选里取 |yaw| 小的"]
+        S9["_project 把相机与 D 转进 circle 口径<br/>body = cam − D"]
+        S0 -->|是| S1 --> S2 --> S3
+        S0 -->|否| NR["ST_NOT_READY"]
+        S3 -->|否| NR
+        S3 -->|是| S4 --> S5
+        S5 -->|否| NR
+        S5 -->|是| S6 --> S7
+        S7 -->|否| UN["ST_UNSOLVABLE"]
+        S7 -->|是| S8 --> S9
     end
 
     subgraph T2["任务码 2：转盘取料点颜色"]
@@ -225,7 +228,8 @@ flowchart LR
     CFG --> C2["serial<br/>port / baudrate"]
     CFG --> C3["timing<br/>frame_interval_ms / scan_timeout_s<br/>turntable_timeout_s / max_bad_requests"]
     CFG --> C4["sim<br/>jitter_mm / turntable_omega01<br/>turntable_stop_after_s"]
-    CFG --> C5["target<br/>search_radius / min_rings / ring_outer_mm<br/>min_circularity / min_fill / dedup_px"]
+    CFG --> C5["target<br/>search_radius / min_rings<br/>min_circularity / min_fill / dedup_px"]
+    CFG --> C10["circle<br/>r_mm / spacing_mm / radius_tol<br/>spacing_tol / collinear_tol_px / scale_tol<br/>diff_x / diff_y / diff_z"]
     CFG --> C6["turntable<br/>stop_strategy / pick_point_mm<br/>material_radius_mm / tol_mm / hold_s"]
     CFG --> C7["color<br/>min_area / hsv_table"]
     CFG --> C8["camera_calib_file / log_dir<br/>replay_path / sim_images"]
@@ -240,6 +244,7 @@ flowchart LR
     C7 --> D7["VisionPerceive._color_cfg → color_detect"]
     C8 --> D8["main._build_live<br/>load_camera_calib / setup_logging"]
     C9 --> D9["main._debug_enabled → debugview.DebugView"]
+    C10 --> D10["MatchFSM._do_pose → circle_pose.solve_circle_pose"]
 ```
 
 ## 7. 数据类型：谁产出、谁消费
@@ -252,7 +257,7 @@ flowchart LR
     TF["TurntableFrame<br/>t / blobs"]
     RD["ring_detect.detect_targets"]
     TO["TargetObs<br/>center(px) / radius_px / ring_count"]
-    AS["AlignSolution<br/>d_mm / alpha_deg / status / grade"]
+    AS["CirclePose<br/>x_mm / y_mm / yaw_deg / status / grade"]
     QRP["qr_parse.qr_parse"]
     TPR["TaskPlanRaw<br/>四组原始元组"]
     TP["TaskPlan<br/>两批颜色+靶号 / status"]
@@ -266,10 +271,10 @@ flowchart LR
     QRP -->|产出| TPR
     TPR -->|"build_task_plan"| TP
     TP -->|"to_bytes()，16 字节"| FR
-    AS -->|"_reply_align 打包"| FR
+    AS -->|"_reply_pose 打包"| FR
     FR -->|"encode / decode_frame"| WIRE[("串口字节流")]
     CC -->|"scale，任务 2"| BM
-    CC -->|"focal_px，任务 3 兜底"| AS
+    CC -->|"focal_px，任务 3 预测半径与校验尺度"| AS
 ```
 
 ## 8. 状态机
@@ -326,7 +331,7 @@ flowchart LR
         DP["data_from_perceive<br/>→ PreviewData"]
         DS["data_from_scene<br/>→ PreviewData"]
         HUD["hud_lines<br/>mm/px / focal_px / 偏移 / 阈值 / 计数"]
-        DRAW["draw<br/>光轴 / 靶圈 / 主圆 / 取料点 / 色块"]
+        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 取料点 / 色块"]
         PANEL["draw_hud<br/>左上角半透明面板"]
     end
 
@@ -345,5 +350,5 @@ flowchart LR
     TB -.->|"下一帧立即生效"| VP
 ```
 
-三条不能破的约束：画在**副本**上（否则绿圈会进下一帧的检测输入）；`preview()` 只读一帧并复用检出缓存（否则叠加图会让主流程多算一遍）；sim 走 `preview=True`（否则开着窗口跑出的 `d` 与关掉时不同）。
+三条不能破的约束：画在**副本**上（否则绿圈会进下一帧的检测输入）；`preview()` 只读一帧并复用检出缓存（否则叠加图会让主流程多算一遍）；sim 走 `preview=True`（否则开着窗口跑出的位姿与关掉时不同）。
 

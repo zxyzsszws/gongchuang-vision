@@ -1,10 +1,10 @@
 mode: sim
 camera:
-  main_index: 0          # 主摄（主圆识别、转盘颜色）
+  main_index: "meta/circle location3.mp4"          # 主摄（主圆识别、转盘颜色）
   qr_index: 1            # 扫码相机（花雀广角）；与 main_index 相同则复用主摄
   qr_model_dir: ""       # WeChatQRCode 4 个模型所在目录；留空=OpenCV 内建缺省（辨识率低）
-  width: 640
-  height: 480
+  width: 1600
+  height: 1300
   fps: 30
 serial: {port: COM3, baudrate: 115200}
 
@@ -37,9 +37,16 @@ timing:
 #             这是区分「圆」与「方形/多边形」最有效的判据
 #   same_radius_ratio: 半径相对差低于此值视为同一圈的重复检出
 #   dedup_px: 环带内、外两条轮廓会被各检出一次，圆心距与半径差都小于此值时去重
-#   ring_outer_mm: 主圆外圈的**实际直径**（mm），赛前实测。视觉用它反算 mm/px，
-#             这是对准精度的唯一尺度来源——量错了 d 就整体按比例偏
 #   threshold_block / threshold_c: 自适应阈值的块大小与常数
+#   dashed: 靶纸上的环是**虚线**时打开。默认关：实线靶不需要它，开了每帧多花约 0.1 秒
+#           打开后多跑一条「不要求闭合」的路径：短弧沿法向投票找圆心，
+#           再沿圆周数每一圈的完整度。两条路径的结果按圆心合并，环半径取并集
+#   min_dark: 一圈上「暗」的占比下限。真环 0.8~1.0，纸面纹理堆出来的假峰 0.44~0.58
+#   min_drop: 环两侧 ±2~6px 必须是白的，谷要比峰低这么多。挡住成片的白点纹理
+#   arc_min_area / arc_max_area: 短弧的面积范围。太小是噪点，太大是已经闭合的环
+#   arc_min_aspect / arc_max_len: 短弧至少多细长、最长多少。圆点没有可靠方向，
+#           长直边（机器外壳、纸边）的法向不指向任何圆心
+#   seed_top / seed_sep_px: 法向投票取几个峰值当候选圆心，峰值之间至少隔多远
 target:
   search_radius: [10, 120]
   cluster_tol_px: 12.0
@@ -48,9 +55,42 @@ target:
   min_fill: 0.85
   same_radius_ratio: 0.12
   dedup_px: 3.0
-  ring_outer_mm: 120.0
   threshold_block: 25
   threshold_c: 10
+  dashed: true
+  min_dark: 0.70
+  min_drop: 0.30
+  arc_min_area: 8.0
+  arc_max_area: 2500.0
+  arc_min_aspect: 1.6
+  arc_max_len: 70.0
+  seed_top: 6
+  seed_sep_px: 40.0
+
+# 三圆位姿（任务码 3）。三个共线、等距、等半径的圆构成 circle sys：
+#   原点 = 中间圆圆心；X 指向 yaw≈0 时画面左侧那个圆；Y 垂直于连线；Z 垂直地面朝上。
+#   四个坐标系（camera / machine / body / circle）朝向完全相同：
+#   X = 相机画面水平向左，Y = 相机画面垂直向下，Z = 垂直地面朝上。
+#   r_mm:            三个圆最外圈的实际半径（mm）。赛前实测，填错 x、y 整体按比例偏
+#   spacing_mm:      相邻两个圆的圆心距（mm），左-中与中-右相同
+#   radius_tol:      半径过滤容差 thr：预测像素半径 rpx = f·r / H，检出圆的半径必须落在
+#                    [(1-thr)·rpx, (1+thr)·rpx] 内，否则舍去
+#   spacing_tol:     相邻间距与配置值的相对容差；超出即认为不是这三个圆
+#   collinear_tol_px: 中间圆到两侧连线的最大距离（像素）
+#   scale_tol:       实测尺度 r/rpx 与 H/f 的相对差上限，超出说明 h 或 focal_px 填错
+#   diff_x/diff_y/diff_z: machine 原点（臂转轴）相对 body 原点的偏移，方向同上
+#                    （X 画面左、Y 画面下、Z 朝上）。body 原点在地面上，所以相机离地
+#                    高度 H = 请求里的 h + diff_z
+circle:
+  r_mm: 60.0
+  spacing_mm: 200.0
+  radius_tol: 0.15
+  spacing_tol: 0.10
+  collinear_tol_px: 6.0
+  scale_tol: 0.15
+  diff_x: 0.0
+  diff_y: 0.0
+  diff_z: 0.0
 
 # 转盘取料点（任务码 2）
 #   stop_strategy: motion = 连续几帧不动就算停稳
@@ -81,8 +121,7 @@ color:
 
 # 相机外参（像素 → 车身毫米）。live/replay 建议提供：
 #   任务 2（转盘颜色）用它把色块像素换成毫米——转盘上没有已知尺寸物，尺度只能来自这里；
-#   任务 3（对准主圆）优先用主圆外圈实测，外圈量不到时用请求里的相机高度按
-#   h / focal_px 现算，所以外参里的 focal_px 要标出来。
+#   任务 3（三圆位姿）靠 focal_px 预测圆的像素半径并校验尺度，缺了认不出那三个圆。
 # 生成：python tools/calibrate_measure.py --camera 0 --known-mm 120 --height 600 \
 #         --out config/camera_calib.yaml
 #    （量尺标定，会同时写 scale_mm_per_px 与 focal_px；

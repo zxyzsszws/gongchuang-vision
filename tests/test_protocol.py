@@ -97,8 +97,8 @@ def test_task_codes_and_lengths():
     assert P.TASK_TURNTABLE == 2
     assert P.TASK_ALIGN == 3
     assert P.TASKS == (1, 2, 3)
-    assert P.REQ_LEN == {P.TASK_SCAN: 1, P.TASK_TURNTABLE: 1, P.TASK_ALIGN: 7}
-    assert P.RES_LEN == {P.TASK_SCAN: 19, P.TASK_TURNTABLE: 4, P.TASK_ALIGN: 7}
+    assert P.REQ_LEN == {P.TASK_SCAN: 1, P.TASK_TURNTABLE: 1, P.TASK_ALIGN: 5}
+    assert P.RES_LEN == {P.TASK_SCAN: 19, P.TASK_TURNTABLE: 4, P.TASK_ALIGN: 9}
 
 
 def test_result_lengths_cover_the_three_byte_header():

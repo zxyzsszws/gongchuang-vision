@@ -10,8 +10,9 @@ import cv2
 import numpy as np
 
 from src.algorithms.ring_detect import (TargetObs, cluster_concentric,
-                                        detect_circles, detect_targets,
-                                        pick_main)
+                                        detect_circles,
+                                        detect_dashed_targets,
+                                        detect_targets, pick_main)
 
 
 def _target(cx, cy, radii=(20, 30, 40, 50, 60), jitter=0.4, seed=0):
@@ -185,3 +186,122 @@ def test_detect_targets_result_feeds_pick_main():
     assert main is not None
     assert abs(main.center[0] - 320) < 3
     assert abs(main.radius_px - 50) < 4, "外圈半径必须报出来，尺度靠它反算"
+
+
+# ---------- 虚线环（target.dashed） ----------
+
+
+def _dashed_ring_image(centers, radii=(55, 68, 79, 90, 101), size=(600, 900),
+                       dash_px=16.0, gap_px=6.0, thickness=2, cy=300):
+    """印成虚线的同心环靶：每一圈都是一段一段的短弧，没有一条是闭合的。
+
+    弧长与缺口按**像素**给而不是按角度：同一个角度缺口在小半径上只有几个像素，
+    阈值会把它连上，合成出来的就不是虚线了。
+    """
+    img = np.full((size[0], size[1], 3), 255, np.uint8)
+    for cx in centers:
+        for r in radii:
+            step = 360.0 * (dash_px + gap_px) / (2 * math.pi * r)
+            dash = 360.0 * dash_px / (2 * math.pi * r)
+            a = 0.0
+            while a < 360.0:
+                cv2.ellipse(img, (int(cx), cy), (r, r), 0, a, a + dash,
+                            (0, 0, 0), thickness)
+                a += step
+    return img
+
+
+def _textured(img, n=20000, dot=2, seed=3):
+    """在画面上撒一层细密的暗点，模拟靶纸的纹理。"""
+    rng = np.random.default_rng(seed)
+    out = img.copy()
+    h, w = out.shape[:2]
+    xs = rng.integers(0, w - dot, n)
+    ys = rng.integers(0, h - dot, n)
+    for dy in range(dot):
+        for dx in range(dot):
+            out[ys + dy, xs + dx] = (0, 0, 0)
+    return out
+
+
+_DASHED_CFG = {"search_radius": [20, 130], "min_rings": 3,
+               "cluster_tol_px": 12.0, "threshold_block": 25,
+               "threshold_c": 10}
+
+
+def test_dashed_rings_are_invisible_to_the_closed_contour_path():
+    """虚线环断成一段一段，没有一条闭合曲线——第一条路径一条都认不出来。
+
+    这是「为什么要加第二条路径」的根据：不是参数没调对，是判据本身要求闭合。
+    """
+    img = _dashed_ring_image([200, 450, 700])
+    assert detect_circles(img, _DASHED_CFG) == []
+    assert detect_targets(img, dict(_DASHED_CFG, dashed=False)) == []
+
+
+def test_dashed_path_recovers_all_three_targets():
+    img = _dashed_ring_image([200, 450, 700])
+    out = detect_targets(img, dict(_DASHED_CFG, dashed=True))
+    assert len(out) == 3, f"应检出三个靶，实际 {len(out)}"
+    xs = sorted(round(t.center[0]) for t in out)
+    assert all(abs(x - want) < 4 for x, want in zip(xs, (200, 450, 700)))
+    assert all(abs(t.center[1] - 300) < 4 for t in out)
+    assert all(t.ring_count >= 3 for t in out)
+
+
+def test_dashed_path_keeps_the_outermost_ring():
+    """最外圈半径必须报出来——尺度靠它反算。
+
+    合并两条路径时如果用 ``same_radius_ratio``（0.12）判「同一圈」，101 与 90.9
+    相差 10% 会被并成一圈，最外圈就报成 90.9，尺度跟着偏 10%。所以合并用的是
+    绝对容差 ``merge_radius_px``。
+    """
+    img = _dashed_ring_image([200, 450, 700])
+    out = detect_targets(img, dict(_DASHED_CFG, dashed=True))
+    assert all(abs(t.radius_px - 101) <= 3 for t in out), \
+        [round(t.radius_px, 1) for t in out]
+
+
+def test_paper_texture_does_not_become_a_target():
+    """纸面纹理是成片的白点，剖面上到处都亮，不该被当成一圈一圈的环。"""
+    img = _textured(_dashed_ring_image([200, 450, 700]))
+    out = detect_targets(img, dict(_DASHED_CFG, dashed=True))
+    assert len(out) == 3, f"纹理不该多出靶来，实际 {len(out)}"
+
+
+def test_pure_texture_yields_no_target():
+    blank = np.full((600, 900, 3), 255, np.uint8)
+    assert detect_targets(_textured(blank), dict(_DASHED_CFG, dashed=True)) == []
+
+
+def test_dashed_is_off_by_default():
+    """实线靶不需要它，开了只是每帧多花约 0.1 秒，所以缺省关闭。"""
+    img = _dashed_ring_image([200, 450, 700])
+    assert detect_targets(img, _DASHED_CFG) == []
+
+
+def test_dashed_path_does_not_disturb_solid_targets():
+    """实线靶本来就认得出来，开了虚线那一路不能把圈数或半径改掉。"""
+    img = _ring_image([150, 320, 490], radii=(30, 40, 50), size=(480, 640))
+    cfg = {"search_radius": [20, 70], "min_rings": 3}
+    off = detect_targets(img, dict(cfg, dashed=False))
+    on = detect_targets(img, dict(cfg, dashed=True))
+    assert len(off) == len(on) == 3
+    for a, b in zip(sorted(off, key=lambda t: t.center[0]),
+                    sorted(on, key=lambda t: t.center[0])):
+        assert a.ring_count == b.ring_count
+        assert abs(a.radius_px - b.radius_px) < 1.0
+
+
+def test_detect_dashed_targets_standalone():
+    img = _dashed_ring_image([200, 450, 700])
+    out = detect_dashed_targets(img, _DASHED_CFG)
+    assert len(out) == 3
+    assert all(t.ring_count >= 3 for t in out)
+
+
+def test_detect_dashed_targets_needs_a_search_radius():
+    """没有搜索半径时不做检出（避免在全图上以默认半径乱找）。"""
+    img = _dashed_ring_image([200])
+    assert detect_dashed_targets(img, {}) == []
+    assert detect_targets(img, {}) == []

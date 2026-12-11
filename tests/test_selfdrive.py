@@ -76,22 +76,13 @@ def test_request_length_matches_protocol(task):
     assert len(frame.data) == REQ_LEN[task]
 
 
-def test_align_payload_carries_l_alpha_and_height():
-    link = SelfDriveLink("align", align_l_mm=580.0, align_alpha_deg=27.5,
-                         camera_height_mm=650.0)
+def test_align_payload_carries_l_and_height_only():
+    """任务 3 的请求已经不带臂 yaw：载荷只有 l 与 h。"""
+    link = SelfDriveLink("align", align_l_mm=580.0, camera_height_mm=650.0)
     link.tick(0.0)
     frame = link.poll()
-    l_mm, alpha01, h_mm = struct.unpack("<HHH", frame.data[1:])
-    assert (l_mm, alpha01, h_mm) == (580, 275, 650)
-
-
-def test_negative_alpha_uses_twos_complement():
-    """α 是有符号的 0.1° 值，负角必须按补码传，状态机才会解回负值。"""
-    link = SelfDriveLink("align", align_alpha_deg=-12.5)
-    link.tick(0.0)
-    _l, alpha01, _h = struct.unpack("<HHH", link.poll().data[1:])
-    assert alpha01 == (-125) & 0xFFFF
-    assert alpha01 >= 32768, "状态机靠最高位判断这是负角"
+    l_mm, h_mm = struct.unpack("<HH", frame.data[1:])
+    assert (l_mm, h_mm) == (580, 650)
 
 
 # ---------- 发请求的节奏 ----------
@@ -178,15 +169,16 @@ def test_format_turntable_ok_names_the_color():
 
 def test_format_align_ok():
     rec = {"index": 3, "task": TASK_ALIGN, "status": ST_OK,
-           "body": struct.pack("<hh", 125, 77)}
+           "body": struct.pack("<hhh", 120, -340, -35)}
     text = format_result(rec)
-    assert "d=125mm" in text and "7.7°" in text
+    assert "x=120mm" in text and "y=-340mm" in text and "-3.5°" in text
 
 
 def test_format_not_ready_explains_why():
-    rec = {"index": 4, "task": TASK_ALIGN, "status": ST_NOT_READY, "body": b"\x00" * 4}
+    rec = {"index": 4, "task": TASK_ALIGN, "status": ST_NOT_READY,
+           "body": b"\x00" * 6}
     text = format_result(rec)
-    assert "没准备好" in text and "主圆" in text
+    assert "没准备好" in text and "三个圆" in text
 
 
 def test_printer_receives_one_line_per_result():
@@ -212,19 +204,20 @@ def test_scan_repeats_end_to_end():
     assert all(r["status"] == ST_OK for r in link.results)
 
 
-def test_align_repeats_and_reports_d_and_alpha():
+def test_align_repeats_and_reports_x_y_and_yaw():
     cfg = _cfg()
     scene = SimScene()
     link = SelfDriveLink("align", repeat_interval_s=0.1, align_l_mm=600.0,
-                         align_alpha_deg=0.0, camera_height_mm=600.0)
+                         camera_height_mm=600.0)
     fsm = MatchFSM(cfg, link, scene)
     _drive(link, fsm, scene, 2.0)
     assert fsm.state == "SERVICE"
     assert fsm.counts[TASK_ALIGN] >= 2
     ok = [r for r in link.results if r["status"] == ST_OK]
-    assert ok, "合成场景里有主圆，应当解得出来"
-    d_mm, alpha01 = struct.unpack("<hh", ok[0]["body"][:4])
-    assert abs(d_mm) > 0, "主圆不在光轴上，d 不该是 0"
+    assert ok, "合成场景里有三个共线圆，应当解得出来"
+    x_mm, y_mm, yaw01 = struct.unpack("<hhh", ok[0]["body"][:6])
+    assert abs(x_mm) < 20 and abs(yaw01) < 20, "默认场景三圆在光轴上且水平"
+    assert abs(y_mm - 600) < 20, "相机在 machine 原点 -Y 方向 l 处，body 应在 +Y"
 
 
 def test_turntable_repeats_until_it_settles():

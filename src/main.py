@@ -6,8 +6,8 @@ V2.2.0 的视觉只做三件事，全部**按需应答**，所以装配很轻：
 - sim：MockMcu + SimScene 合成感知，虚拟时钟逐步驱动，完全可复现。
 - live/replay：make_camera 相机帧驱动 VisionPerceive，链路为真实串口 SerialLink。
   ``camera_calib_file`` 应当提供：任务 2（转盘颜色）的尺度只能来自外参，缺了会
-  一律回「没准备好」；任务 3（对准主圆）优先用主圆外圈实测，量不到时按请求里的
-  相机高度与 ``focal_px`` 现算，两者都没有才回「没准备好」。两种情况都不会瞎猜尺度。
+  一律回「没准备好」；任务 3（三圆位姿）靠外参里的 ``focal_px`` 预测圆的像素半径
+  并校验尺度，没有它就认不出那三个圆，一律回「没准备好」。两种情况都不会瞎猜尺度。
 - ``--debug``：弹出实时叠加图，把识别结果画在画面上并带滑条，用来现调参数。
 - ``--debug-task scan|turntable|align``：自驱调试。视觉自己反复发这一条请求、
   不等电控，也不打开串口，一直重复到按 Ctrl-C 或到 ``--max-seconds``。
@@ -47,9 +47,8 @@ def _build_live(cfg, mode, with_link=True):
         # 启动时不拦，但要大声说出来：没有外参时任务 2 会一直回「没准备好」，
         # 现场很容易误判成「没看到东西」而去乱调阈值。任务 3 还有两条路——
         # 主圆外圈实测，或按请求里的相机高度与 focal_px 现算；两条都不通才失败。
-        print("[警告] 没有可用相机外参：任务 2（转盘颜色）将一律回 ST_NOT_READY。"
-              "任务 3（对准主圆）仍可工作，但外圈量不到时也会失败。"
-              "请按 README §6 标定并设置 camera_calib_file。")
+        print("[警告] 没有可用相机外参：任务 2（转盘颜色）与任务 3（三圆位姿）"
+              "都将一律回 ST_NOT_READY。请按 README §6 标定并设置 camera_calib_file。")
     cam = make_camera(cfg, mode)
     # 自驱调试不接电控：串口常常根本没插，打开只会直接报错。
     link = SerialLink(cfg["serial"]["port"], cfg["serial"]["baudrate"]) \
@@ -72,7 +71,7 @@ def _sim_dialog(mcu, now):
 
 
 def _selfdrive_link(cfg, debug_task, repeat_interval=None, align_l_mm=None,
-                    align_alpha_deg=None, camera_height_mm=None):
+                    camera_height_mm=None):
     """按命令行与配置造一条自驱链路（命令行优先，配置缺省再兜一层默认值）。"""
     dt = cfg.get("debug_task") or {}
 
@@ -85,20 +84,19 @@ def _selfdrive_link(cfg, debug_task, repeat_interval=None, align_l_mm=None,
         parse_task(debug_task),
         repeat_interval_s=pick(repeat_interval, "repeat_interval_s", 1.0),
         align_l_mm=pick(align_l_mm, "align_l_mm", 600.0),
-        align_alpha_deg=pick(align_alpha_deg, "align_alpha_deg", 0.0),
         camera_height_mm=pick(camera_height_mm, "camera_height_mm", 600.0),
     )
 
 
 def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
-        repeat_interval=None, align_l_mm=None, align_alpha_deg=None,
-        camera_height_mm=None):
+        repeat_interval=None, align_l_mm=None, camera_height_mm=None,
+        trace=False):
     cfg = load_config(cfg_path)
 
     if debug_task:
         # 自驱调试：链路自己发请求，不接串口，也不需要电控。
         link = _selfdrive_link(cfg, debug_task, repeat_interval, align_l_mm,
-                               align_alpha_deg, camera_height_mm)
+                               camera_height_mm)
         if mode == "sim":
             _, perceive = _build_sim(cfg)
         else:
@@ -110,6 +108,18 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
         link, perceive = _build_live(dict(cfg, mode=mode), mode)
 
     fsm = MatchFSM(cfg, link, perceive)
+    if trace:
+        # 每次任务 3 解算完都把完整过程打印出来：检出 → 半径过滤 → 尺度校验
+        # → 挑三圆 → 消歧 → 换算。判定本身不受影响，只是把中间量留下。
+        from .algorithms.circle_pose import format_trace
+
+        rounds = {"n": 0}
+
+        def _print_trace(pose):
+            rounds["n"] += 1
+            print(format_trace(pose, rounds["n"]))
+
+        fsm.trace_printer = _print_trace
 
     # 调试叠加图：默认关闭，配置或命令行显式打开才装配。
     # 它只在主循环里按固定间隔刷一帧，不改任何测量行为。
@@ -122,17 +132,17 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
         view = DebugView(cfg, interval_ms=dv.get("interval_ms", 100),
                          trackbars=dv.get("trackbars", True),
                          scale=dv.get("scale", 1.0),
-                         log_dir=cfg.get("log_dir", "logs"))
+                         log_dir=cfg.get("log_dir", "logs"),
+                         trace=bool(trace))
 
     if debug_task:
         print("[自驱调试] 反复执行「%s」，每 %.2fs 一轮；"
               "不接电控、不发串口。Ctrl-C 或到时限退出。" % (
                   TASK_LABELS[link.task], link.repeat_interval_s))
         if link.task == TASK_ALIGN:
-            print("[自驱调试] 任务 3 的请求带臂状态：l=%.0fmm α=%.1f° "
-                  "相机高度=%.0fmm（高度填错时尺度会按比例偏）" % (
-                      link.align_l_mm, link.align_alpha_deg,
-                      link.camera_height_mm))
+            print("[自驱调试] 任务 3 的请求带臂伸出长度 l=%.0fmm、"
+                  "相机相对 machine 原点高度 h=%.0fmm（h 填错时尺度会按比例偏）" % (
+                      link.align_l_mm, link.camera_height_mm))
 
     try:
         if mode == "sim":
@@ -192,10 +202,12 @@ def main(argv=None):
                     help="自驱调试：收到结果后隔几秒再发下一条（缺省读配置）")
     ap.add_argument("--align-l", type=float, default=None,
                     help="自驱调试任务 3：臂伸出长度 l（mm）")
-    ap.add_argument("--align-alpha", type=float, default=None,
-                    help="自驱调试任务 3：臂 yaw α（度）")
     ap.add_argument("--align-height", type=float, default=None,
-                    help="自驱调试任务 3：相机离地高度 h（mm），填错尺度会按比例偏")
+                    help="自驱调试任务 3：相机相对 machine 原点的高度 h（mm），"
+                         "填错尺度会按比例偏")
+    ap.add_argument("--trace", action="store_true", default=False,
+                    help="打印任务 3 的完整识别过程（检出→半径过滤→尺度校验→"
+                         "挑三圆→消歧→换算），叠加图同时画出保留/舍去的圆与 circle sys")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     setup_logging(cfg.get("log_dir", "logs"))  # 结构化 JSONL 运行日志（复盘用）
@@ -203,8 +215,8 @@ def main(argv=None):
     fsm = run(args.config, mode, max_seconds=args.max_seconds,
               debug=args.debug, debug_task=args.debug_task,
               repeat_interval=args.repeat_interval,
-              align_l_mm=args.align_l, align_alpha_deg=args.align_alpha,
-              camera_height_mm=args.align_height)
+              align_l_mm=args.align_l, camera_height_mm=args.align_height,
+              trace=args.trace)
     for e in fsm.log_events:  # 状态迁移与关键事件
         print(e)
     # 视觉单元是按需应答的仪器，不判断比赛何时结束，因此没有「完成」这个终态。

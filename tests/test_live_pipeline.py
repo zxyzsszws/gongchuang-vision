@@ -178,7 +178,7 @@ def test_no_extrinsics_only_blocks_the_turntable_task():
     """没有外参时：转盘那条路没尺度可用，必须不给结果；对准仍能靠主圆外圈自量。
 
     这条差别很容易搞混，所以分开断言：任务 3 的尺度来自主圆外圈实测
-    （``target.ring_outer_mm``），本来就是设计上不依赖外参的。
+    三个圆的实际半径（``circle.r_mm``），本来就是设计上不依赖外参的。
     """
     img = _blank()
     _draw_ring(img, CENTRE)
@@ -204,10 +204,11 @@ def test_vision_perceive_exposes_the_three_keys():
 
 
 def test_old_pose_keys_are_gone():
-    """位姿与区域这两条通道已下架，不能还挂在感知层上。"""
+    """旧的位姿通道已下架；任务 3 现在要的是「全部同心圆靶」这一条。"""
     per = _perceive(_blank())
-    for dead in ("targets", "pose", "region", "arm_target"):
+    for dead in ("pose", "region", "arm_target", "solutions"):
         assert not hasattr(per, dead), f"感知层仍暴露 {dead}"
+    assert callable(per.targets), "任务 3 要三个圆，必须能从感知层拿到全部靶"
 
 
 def test_multi_camera_routes_qr_to_second_camera():

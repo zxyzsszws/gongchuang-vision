@@ -8,7 +8,21 @@
 - ``qr``：第 ``qr_at_frame`` 次调用之后返回固定码；
 - ``turntable``：转盘按 ``omega01`` 匀速转动，工位颜色固定；``stop_after_s``
   之后停住，模拟赛场上「转一会儿就停一段时间」；
-- ``ring``：一个主圆，**像素域**观测（圆心像素 + 外圈像素半径 + 圈数）。
+- ``targets``：三个**共线、等距、等半径**的同心圆靶（像素域），中间那个是
+  circle sys 的原点。
+
+## 三个圆怎么摆
+
+四个坐标系朝向相同（X = 画面左、Y = 画面下、Z = 朝上），所以「中间圆相对光轴
+的毫米位置 + 连线方向」就足以把三个圆摆出来：
+
+    两侧圆心 = 中间圆心 ± spacing · (cos yaw, sin yaw)
+
+``yaw`` 是连线（circle 的 X 轴）相对画面左的夹角，逆时针为正——与视觉解出来的
+``yaw`` 是同一个量，于是「摆进去什么、就该解出什么」可以直接对账。
+
+像素换算：``u = cx − X/k``、``v = cy + Y/k``（X 朝画面左所以 u 减，Y 朝画面下
+所以 v 加）。
 
 ## 转盘为什么会正好停在取料点
 
@@ -21,11 +35,9 @@
 
 ## 坐标系约定
 
-主圆的圆心用**毫米**给出（``ring_body``，相对相机光轴），再按 ``mm_per_px``
-折算成像素。这样「电控执行完 d 之后主圆应该落到画面中心」可以在测试里直接验证：
-把 ``ring_body`` 设成 (0, 0)，FSM 解出的 d 与 α 就都应当是 0。
-
-转盘色块同理，用毫米给出（相对光轴），因为颜色判定只用到距离。
+三个圆的圆心用**毫米**给出（``circle_origin_mm``，相对相机光轴），再按
+``mm_per_px`` 折算成像素。转盘色块同理，用毫米给出（相对光轴），因为颜色判定
+只用到距离。
 """
 import math
 import random
@@ -44,20 +56,21 @@ FRAME_W, FRAME_H = 640, 480
 
 
 class SimScene:
-    """合成感知：``qr`` / ``turntable`` / ``ring`` 三个可调用键。
+    """合成感知：``qr`` / ``turntable`` / ``targets`` 三个可调用键。
 
     ``focal_px`` 与 ``mm_per_px`` 必须自洽：合成画面按 ``mm_per_px`` 渲染，
-    而视觉在量不到外圈时用 ``高度 / focal_px`` 换算。默认高度 600mm 时两者相等，
-    于是「电控照 d 挪一次就到位」在两条尺度路径上都成立。
+    而视觉用 ``高度 / focal_px`` 预测圆的像素半径并校验尺度。默认高度 600mm
+    时两者相等，于是 sim 里的三圆既过得了半径过滤，也过得了尺度一致性校验。
     """
 
-    KEYS = ("qr", "turntable", "ring")
+    KEYS = ("qr", "turntable", "targets")
 
     def __init__(self, qr_at_frame=3, jitter_mm=0.3, seed=42,
                  station_colors=(4, 5, 2), omega01=600, angle01=0,
                  station_radius_mm=150.0, stop_after_s=None, stop_angle01=0,
-                 ring_body=(120.0, 80.0), ring_radius_px=60.0,
-                 ring_rings=4, mm_per_px=1.0, camera_height_mm=600.0):
+                 circle_origin_mm=(0.0, 0.0), circle_yaw_deg=0.0,
+                 circle_spacing_mm=200.0, circle_radius_mm=60.0,
+                 circle_rings=4, mm_per_px=1.0, camera_height_mm=600.0):
         self._qr_at = qr_at_frame
         self._sigma = jitter_mm
         self._rng = random.Random(seed)
@@ -73,10 +86,12 @@ class SimScene:
         else:
             # 反推起点，使停机时角度恰好是 stop_angle01
             self._angle01 = float(stop_angle01 - self.omega01 * stop_after_s)
-        # 主圆圆心（相对相机光轴，mm）；None = 画面里没有主圆
-        self.ring_body = ring_body
-        self.ring_radius_px = float(ring_radius_px)
-        self.ring_rings = int(ring_rings)
+        # 三个圆：中间圆圆心（相对相机光轴，mm）；None = 画面里没有圆
+        self.circle_origin_mm = circle_origin_mm
+        self.circle_yaw_deg = float(circle_yaw_deg)
+        self.circle_spacing_mm = float(circle_spacing_mm)
+        self.circle_radius_mm = float(circle_radius_mm)
+        self.circle_rings = int(circle_rings)
         self.mm_per_px = float(mm_per_px)
         # 焦距与渲染尺度自洽：mm/px = 高度 / focal_px，所以 focal_px = 高度 / mm/px。
         self.camera_height_mm = float(camera_height_mm)
@@ -92,12 +107,19 @@ class SimScene:
         """合成观测的高斯抖动。
 
         ``preview=True`` 时返回 0 且**不消耗随机序列**：调试叠加图只是为了看
-        画面，不该改变被观察的那次运行。否则开着窗口跑出来的 d 与关着窗口跑
-        出来的 d 不一样，sim 的「完全可复现」就没了。
+        画面，不该改变被观察的那次运行。否则开着窗口跑出来的结果与关着窗口跑
+        出来的不一样，sim 的「完全可复现」就没了。
         """
         if preview:
             return 0.0
         return self._rng.gauss(0.0, self._sigma)
+
+    def _to_px(self, x_mm, y_mm, preview=False):
+        """地面毫米（X 画面左、Y 画面下，相对光轴）→ 像素。"""
+        k = self.mm_per_px
+        u = FRAME_W / 2.0 - (float(x_mm) + self._jitter(preview)) / k
+        v = FRAME_H / 2.0 + (float(y_mm) + self._jitter(preview)) / k
+        return (u, v)
 
     # ---------- perceive 三键 ----------
 
@@ -107,21 +129,34 @@ class SimScene:
         self.last_qr_text = text      # 供调试叠加图显示，不影响返回值
         return text
 
-    def ring(self, preview=False):
-        """主圆的像素域观测；``ring_body`` 为 None 表示画面里没有主圆。
+    def targets(self, preview=False):
+        """三个共线圆的像素域观测；``circle_origin_mm`` 为 None 表示画面里没有圆。
 
-        图像 y 朝下，所以毫米域的 +y（朝车外）对应像素的 −y。
-
-        ``preview=True`` 供调试叠加图使用：不加抖动、不消耗随机序列，因此
-        看画面不会改变本次运行的结果。
+        ``preview=True`` 供调试叠加图使用：不加抖动、不消耗随机序列，因此看
+        画面不会改变本次运行的结果。
         """
-        if self.ring_body is None:
+        if self.circle_origin_mm is None:
+            return []
+        ox, oy = float(self.circle_origin_mm[0]), float(self.circle_origin_mm[1])
+        th = math.radians(self.circle_yaw_deg)
+        ax, ay = math.cos(th), math.sin(th)     # circle 的 X 轴（body 口径）
+        s = self.circle_spacing_mm
+        r_px = self.circle_radius_mm / self.mm_per_px
+        out = []
+        for sign in (1.0, 0.0, -1.0):
+            out.append(TargetObs(
+                self._to_px(ox + sign * s * ax, oy + sign * s * ay, preview),
+                r_px, self.circle_rings))
+        return out
+
+    def ring(self, preview=False):
+        """离画面中心最近的那个圆，只给调试叠加图与旧日志用。"""
+        obs = self.targets(preview=preview)
+        if not obs:
             return None
-        bx, by = self.ring_body
-        k = self.mm_per_px
-        cx = FRAME_W / 2.0 + (bx + self._jitter(preview)) / k
-        cy = FRAME_H / 2.0 - (by + self._jitter(preview)) / k
-        return TargetObs((cx, cy), self.ring_radius_px, self.ring_rings)
+        cx, cy = FRAME_W / 2.0, FRAME_H / 2.0
+        return min(obs, key=lambda t: math.hypot(t.center[0] - cx,
+                                                t.center[1] - cy))
 
     def turntable(self, preview=False):
         """转盘那一帧的色块（毫米，原点在相机光轴落点）与尺度。

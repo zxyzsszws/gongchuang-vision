@@ -14,7 +14,7 @@ from src.algorithms.types import Blob, BlobMm
 from src.devices import debugview as dv
 from src.devices.debugview import (DebugView, PreviewData, apply_params,
                                    data_from_perceive, data_from_scene, draw,
-                                   hud_lines)
+                                   draw_pose_trace, hud_lines)
 from src.devices.sim_scene import SimScene
 from tests.conftest import repo_path
 
@@ -136,16 +136,17 @@ def test_debug_view_draws_on_a_copy_of_the_frame(monkeypatch):
     monkeypatch.setattr(cv2, "imshow", _fake_imshow)
     monkeypatch.setattr(cv2, "waitKey", lambda _t: 255)
 
-    scene = SimScene(ring_body=(120.0, 80.0))
-    # 用 preview=True 取基准：默认的 ring() 会消耗抖动，前后两次自然不同
-    before = scene.ring(preview=True)
+    scene = SimScene(circle_origin_mm=(120.0, 80.0))
+    # 用 preview=True 取基准：默认的 targets() 会消耗抖动，前后两次自然不同
+    before = scene.targets(preview=True)
     view = DebugView(_cfg(), trackbars=False)
     view.available = True
     view.update(scene, None, 0.0)
 
     assert "canvas" in seen, "应该真的把画面交给 imshow"
-    after = scene.ring(preview=True)
-    assert before.center == after.center, "看画面不能改变场景的观测"
+    after = scene.targets(preview=True)
+    assert [o.center for o in before] == [o.center for o in after], \
+        "看画面不能改变场景的观测"
 
 
 # ---------- 面板文字 ----------
@@ -233,12 +234,14 @@ def test_trackbar_values_round_trip_to_config():
 # ---------- 从 sim 场景取数 ----------
 
 
-def test_scene_preview_shows_the_main_ring():
-    scene = SimScene(ring_body=(120.0, 80.0))
+def test_scene_preview_shows_three_circles():
+    scene = SimScene(circle_origin_mm=(120.0, 80.0))
     data = data_from_scene(scene, _cfg())
-    assert data.main is not None
-    # 主圆偏在画面右侧（+x）、上方（图像 y 朝下，mm 的 +y 朝车外）
-    assert data.main.center[0] > 320 and data.main.center[1] < 240
+    assert len(data.targets) == 3, "任务 3 要的是三个圆，叠加图上必须都画出来"
+    # 中间圆在画面左侧（X 朝画面左）、下方（Y 朝画面下）：u = 320-120，v = 240+80
+    centers = sorted(t.center for t in data.targets)
+    assert centers[1] == pytest.approx((200.0, 320.0))
+    assert centers[0][1] == pytest.approx(320.0) and centers[2][1] == pytest.approx(320.0)
 
 
 def test_scene_preview_reports_the_scale_and_focal():
@@ -258,14 +261,14 @@ def test_scene_preview_blobs_land_near_the_pick_point():
     assert near.distance_to(data.pick_point_mm) < 5.0
 
 
-def test_scene_preview_has_no_ring_when_scene_has_none():
-    scene = SimScene(ring_body=None)
+def test_scene_preview_has_no_circle_when_scene_has_none():
+    scene = SimScene(circle_origin_mm=None)
     data = data_from_scene(scene, _cfg())
     assert data.main is None and data.targets == []
 
 
 def test_scene_preview_does_not_change_the_run():
-    """看画面不能改变被观察的运行：开着窗口与关着窗口算出的 d 必须逐位相同。
+    """看画面不能改变被观察的运行：开着窗口与关着窗口算出的位姿必须逐位相同。
 
     这是 sim「完全可复现」的前提。调试叠加图若消耗了合成场景的随机抖动，
     两次运行的 d 就会不同，而这种差别极难被人发现。
@@ -286,7 +289,7 @@ def test_scene_preview_does_not_change_the_run():
             if with_preview:
                 data_from_scene(scene, cfg, fsm)
             now += dt
-        return list(mcu.solutions)
+        return list(mcu.poses)
 
     plain = run_once(False)
     watched = run_once(True)
@@ -401,3 +404,72 @@ def test_shipped_config_keeps_debug_view_off():
     """默认必须关：Jetson 上多一个窗口只会白付代价。"""
     cfg = _cfg()
     assert cfg["debug_view"]["enabled"] is False
+
+
+# ---------- 三圆位姿的过程（--trace） ----------
+
+
+def _pose_for_trace():
+    from src.algorithms.circle_pose import solve_circle_pose
+    scene = SimScene(circle_origin_mm=(0.0, 0.0), jitter_mm=0.0)
+    targets = scene.targets() + [TargetObs((60.0, 60.0), 20.0, 3)]
+    return solve_circle_pose(targets, (640, 480), r_mm=60.0, spacing_mm=200.0,
+                             focal_px=600.0, camera_height_mm=600.0,
+                             arm_l_mm=600.0, diff=(0.0, 0.0, 0.0))
+
+
+def _has(img, bgr):
+    return (img == np.array(bgr, np.uint8)).all(axis=2).any()
+
+
+def test_draw_pose_trace_paints_kept_and_dropped_circles():
+    """留下的圆画绿、舍去的画红。"""
+    img = _canvas()
+    draw_pose_trace(img, _pose_for_trace())
+    assert _has(img, dv.GREEN), "保留的圆应当画绿"
+    assert _has(img, dv.RED), "舍去的圆应当画红"
+
+
+def test_draw_pose_trace_marks_the_circle_frame_and_body():
+    """解算成功时要画出 O、X、Y（品红）与 body 原点（黄）。"""
+    img = _canvas()
+    draw_pose_trace(img, _pose_for_trace())
+    assert _has(img, dv.MAGENTA)
+    assert _has(img, dv.YELLOW)
+
+
+def test_draw_pose_trace_tolerates_a_failed_pose():
+    """失败时只有取舍圈，没有坐标轴——画图这一层不能把现场搞崩。"""
+    from src.algorithms.circle_pose import solve_circle_pose
+    pose = solve_circle_pose([], (640, 480), r_mm=60.0, spacing_mm=200.0,
+                             focal_px=600.0, camera_height_mm=600.0,
+                             arm_l_mm=600.0)
+    img = _canvas()
+    draw_pose_trace(img, pose)
+    assert not _has(img, dv.MAGENTA)
+
+
+def test_draw_pose_trace_accepts_none():
+    img = _canvas()
+    assert draw_pose_trace(img, None) is img
+
+
+def test_pose_is_only_attached_when_trace_is_on():
+    """--trace 关掉时不把过程塞进 PreviewData，免得白画一层。"""
+    class _Fsm:
+        last_pose = _pose_for_trace()
+        state = "SERVICE"
+        counts = {1: 0, 2: 0, 3: 1}
+        bad_requests = 0
+        resends = 0
+
+    off = data_from_scene(SimScene(), _cfg(), _Fsm(), 0.0)
+    on = data_from_scene(SimScene(), _cfg(), _Fsm(), 0.0, show_pose=True)
+    assert off.pose is None
+    assert on.pose is _Fsm.last_pose
+
+
+def test_draw_includes_the_pose_layer_when_present():
+    plain = draw(_canvas(), _data())
+    with_pose = draw(_canvas(), _data(pose=_pose_for_trace()))
+    assert not np.array_equal(plain, with_pose), "带过程时画面应当多一层"

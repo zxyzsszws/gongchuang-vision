@@ -41,11 +41,23 @@ def test_target_detection_keys_present():
     cfg = load_config("config/default.yaml")
     for key in ("search_radius", "cluster_tol_px", "min_rings",
                 "min_circularity", "min_fill", "same_radius_ratio",
-                "dedup_px", "ring_outer_mm", "threshold_block", "threshold_c"):
+                "dedup_px", "threshold_block", "threshold_c"):
         assert key in cfg["target"], f"target 配置缺 {key}"
     lo, hi = cfg["target"]["search_radius"]
     assert 0 < lo < hi
-    assert cfg["target"]["ring_outer_mm"] > 0, "尺度全靠这个直径，必须为正"
+
+
+def test_circle_pose_keys_present():
+    """三圆位姿的每个参数都要在配置里，且取值合法。"""
+    cfg = load_config("config/default.yaml")
+    circle = cfg["circle"]
+    assert circle["r_mm"] > 0, "尺度全靠这个半径，必须为正"
+    assert circle["spacing_mm"] > 0, "三圆间距是挑圆与验共线的依据"
+    for key in ("radius_tol", "spacing_tol", "collinear_tol_px", "scale_tol",
+                "diff_x", "diff_y", "diff_z"):
+        assert key in circle, f"circle 配置缺 {key}"
+    assert 0 < circle["radius_tol"] < 1
+    assert 0 < circle["spacing_tol"] < 1
 
 
 def test_max_match_mm_is_gone():

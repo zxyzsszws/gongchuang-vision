@@ -10,8 +10,9 @@ V2.2.0 里电控只做一件事：**需要测量时发请求，等结果**。它
 import struct
 import sys
 
-from src.core.protocol import (CMD_REQUEST, CMD_RESULT, ST_BAD_REQUEST, ST_OK,
-                               TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE, Frame)
+from src.core.protocol import (CMD_REQUEST, CMD_RESULT, REQ_LEN, ST_BAD_REQUEST,
+                               ST_OK, TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE,
+                               Frame)
 from src.devices.link import MockMcu
 
 
@@ -57,13 +58,14 @@ def test_result_sent_by_vision_is_recorded():
 
 
 def test_request_bytes_start_with_task_code():
-    m = MockMcu(arm_l_mm=580.0, arm_alpha_deg=27.5, camera_height_mm=650.0)
+    m = MockMcu(arm_l_mm=580.0, camera_height_mm=650.0)
     m.request_align(now=0.0)
     f = _drain(m)[0]
     assert f.data[0] == TASK_ALIGN
-    l_mm, alpha01, height_mm = struct.unpack("<HHH", f.data[1:])
-    assert (l_mm, alpha01) == (580, 275), "α 以 0.1° 传，27.5° → 275"
-    assert height_mm == 650, "相机高度按 mm 原样上报，视觉用它换算尺度"
+    l_mm, height_mm = struct.unpack("<HH", f.data[1:])
+    assert l_mm == 580
+    assert height_mm == 650, "相机高度按 mm 原样上报，视觉靠它预测圆的像素半径"
+    assert len(f.data) == REQ_LEN[TASK_ALIGN], "请求里已经没有臂 yaw"
 
 
 def test_turntable_request_carries_only_the_task_code():
@@ -156,14 +158,15 @@ def test_failed_result_also_clears_the_pending_request():
     assert m.statuses == [(TASK_TURNTABLE, ST_BAD_REQUEST)]
 
 
-def test_align_result_is_parsed_as_d_and_alpha():
+def test_pose_result_is_parsed_as_x_y_and_yaw():
     m = MockMcu()
     seq = m.request_align(now=0.0, l_mm=600.0)
     _drain(m)
     m.send(_result(echo=seq, task=TASK_ALIGN,
-                   body=struct.pack("<hh", 120, -300)))
+                   body=struct.pack("<hhh", 120, -340, -35)))
     m.tick(0.05)
-    assert m.solutions[-1] == {"d_mm": 120, "alpha_deg": -30.0, "echo": seq}
+    assert m.poses[-1] == {"x_mm": 120, "y_mm": -340, "yaw_deg": -3.5,
+                           "echo": seq}
 
 
 def test_turntable_colour_is_recorded():
