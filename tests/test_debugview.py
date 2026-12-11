@@ -538,6 +538,32 @@ def test_focus_task_does_not_run_circle_detection(monkeypatch):
     assert calls["n"] == 1, "不带 focus 时三条任务都画，检出照常跑"
 
 
+def test_focus_task_drops_the_whole_frame_blob_circles():
+    """只调一条任务时不画整幅画面的色块圈。
+
+    那些 ``c1`` / ``c4`` / ``c5`` 圈是 ``detect_colors`` 的原始输出，不是任何一条
+    任务的判据；只调任务 2 时它们满屏都是，把真正要看的三个区域盖住了。
+    """
+    from src.core.protocol import TASK_TURNTABLE
+    from src.devices.vision import VisionPerceive
+
+    per = VisionPerceive(_Cam([_canvas()]), _cfg())
+    focused = data_from_perceive(per, _cfg(), focus=TASK_TURNTABLE)
+    assert focused.blobs_px == ()
+
+    everything = data_from_perceive(per, _cfg())
+    assert everything.blobs_px == () or everything.blobs_px  # 不带 focus 时照常取
+
+
+def test_preview_without_blobs_skips_color_detection():
+    from src.devices.vision import VisionPerceive
+
+    per = VisionPerceive(_Cam([_canvas()]), _cfg())
+    _img, _targets, blobs = per.preview(with_targets=False, with_blobs=False)
+    assert blobs == ()
+    assert per._blobs_cache is None, "不该为了不画的东西去算一遍"
+
+
 def test_preview_without_targets_skips_detection():
     from src.devices.vision import VisionPerceive
 

@@ -232,7 +232,7 @@ class VisionPerceive:
 
     # ---------- 调试叠加图 ----------
 
-    def preview(self, with_targets=True):
+    def preview(self, with_targets=True, with_blobs=True):
         """给调试叠加图取一帧：``(画面, 同心圆靶列表, 原始色块)``。
 
         与 ``ring`` / ``turntable`` 共用同一份检出缓存，所以**同一帧**只算一次：
@@ -240,6 +240,8 @@ class VisionPerceive:
 
         ``with_targets=False`` 时**不跑同心圆检出**、返回空列表：只调任务 1/2 时
         那些圆既不会画也不参与判定，而虚线环那一路每帧要花约 0.1 秒。
+        ``with_blobs=False`` 时不跑整幅画面的色块检出：只调一条任务时那些色块圈
+        不是判据，画上去只会盖住要看的东西。
 
         这里会主动读一帧新画面（调参时想看到的是"现在"）。代价是这一帧之后
         主流程的检测会重算一次——所以只在 ``debug_view.enabled`` 打开时才会调用，
@@ -256,12 +258,15 @@ class VisionPerceive:
             if self._targets_cache is None:
                 self._targets_cache = detect_targets(img, self._target_cfg)
             targets = list(self._targets_cache)
-        if self._blobs_cache is None:
-            self._blobs_cache = detect_colors(
-                img,
-                self._color_cfg.get("hsv_table") or {},
-                float(self._color_cfg.get("min_area", 200.0)))
+        blobs = ()
+        if with_blobs:
+            if self._blobs_cache is None:
+                self._blobs_cache = detect_colors(
+                    img,
+                    self._color_cfg.get("hsv_table") or {},
+                    float(self._color_cfg.get("min_area", 200.0)))
+            blobs = tuple(self._blobs_cache)
         # 区域读数按「这一帧」重算一遍：叠加图画的是新帧，读数不能是上一帧的
         self.last_readings = measure_regions(
             img, self._regions, self._color_cfg.get("hsv_table") or {})
-        return img, targets, tuple(self._blobs_cache)
+        return img, targets, blobs

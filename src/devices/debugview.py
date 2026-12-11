@@ -413,11 +413,11 @@ def _wants(focus, task):
     return focus is None or focus == task
 
 
-def _preview_call(perceive, with_targets):
-    """调 ``VisionPerceive.preview``；老签名（没有 with_targets）也能用。"""
+def _preview_call(perceive, with_targets, with_blobs):
+    """调 ``VisionPerceive.preview``；老签名（没有这两个参数）也能用。"""
     fn = perceive.preview
     try:
-        return fn(with_targets=with_targets)
+        return fn(with_targets=with_targets, with_blobs=with_blobs)
     except TypeError:
         return fn()
 
@@ -427,11 +427,13 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
     """live/replay：从 ``VisionPerceive`` 取一帧与它的检出结果。
 
     ``focus`` 是任务码：只画那一条任务相关的东西。任务 1/2 时连同心圆检出都不跑
-    （``preview(with_targets=False)``），省掉每帧约 0.1 秒。
+    （``preview(with_targets=False)``），省掉每帧约 0.1 秒；只调一条任务时也不画
+    整幅画面的色块圈——它们不是任何一条任务的判据，画上去只会盖住要看的东西。
     """
     want_targets = _wants(focus, TASK_ALIGN)
     want_regions = _wants(focus, TASK_TURNTABLE)
-    got = _preview_call(perceive, want_targets)
+    want_blobs = focus is None
+    got = _preview_call(perceive, want_targets, want_blobs)
     if got is None:
         return None
     canvas, targets, blobs_px = got
@@ -444,7 +446,7 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
     main = pick_main(targets, (cx, cy), min_rings=min_rings) if targets else None
 
     data = PreviewData(canvas=canvas, targets=targets, main=main,
-                       blobs_px=tuple(blobs_px),
+                       blobs_px=tuple(blobs_px) if want_blobs else (),
                        regions=tuple(getattr(perceive, "regions", ()) or ())
                        if want_regions else (),
                        readings=tuple(getattr(perceive, "last_readings",
@@ -498,7 +500,8 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False,
             if targets else None)
 
     data = PreviewData(canvas=_blank_canvas(size), targets=targets, main=main,
-                       blobs_px=tuple(getattr(scene, "blobs_px", lambda: ())()),
+                       blobs_px=tuple(getattr(scene, "blobs_px", lambda: ())())
+                       if focus is None else (),
                        regions=tuple(getattr(scene, "regions", ()) or ())
                        if want_regions else (),
                        readings=tuple(readings or ()),
