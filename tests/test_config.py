@@ -39,9 +39,14 @@ def test_retired_v1_keys_are_gone():
 
 def test_target_detection_keys_present():
     cfg = load_config("config/default.yaml")
-    for key in ("search_radius", "cluster_tol_px", "min_rings",
-                "min_circularity", "min_fill", "same_radius_ratio",
-                "dedup_px", "threshold_block", "threshold_c"):
+    for key in ("search_radius", "min_rings", "roi", "gaussian_ksize",
+                "gaussian_sigma", "open_ksize", "open_iter",
+                "threshold_block", "threshold_c", "min_dark", "min_drop",
+                "arc_min_area", "arc_max_area", "arc_min_aspect",
+                "arc_max_len", "seed_top", "seed_sep_px", "profile_angle",
+                "profile_bands", "vote_blur", "peak_rel", "refine_step",
+                "refine_rounds", "refine_top_k", "profile_margin",
+                "ring_merge_px"):
         assert key in cfg["target"], f"target 配置缺 {key}"
     lo, hi = cfg["target"]["search_radius"]
     assert 0 < lo < hi
@@ -66,11 +71,14 @@ def test_max_match_mm_is_gone():
     assert "max_match_mm" not in cfg["target"]
 
 
-def test_fill_and_dedup_thresholds_are_sane():
-    """充满度门限用来挡方形（正方形只有 0.64），设太低就挡不住了。"""
+def test_ring_thresholds_are_sane():
+    """环上「暗」占比与两侧落差是挡住纸面纹理的两道门限，不能设成摆设。"""
     cfg = load_config("config/default.yaml")
-    assert 0.6 < cfg["target"]["min_fill"] <= 1.0
-    assert 0.0 < cfg["target"]["dedup_px"] < cfg["target"]["cluster_tol_px"]
+    t = cfg["target"]
+    assert 0.5 < t["min_dark"] <= 1.0, "真环 0.8~1.0，纹理假峰 0.44~0.58"
+    assert 0.0 < t["min_drop"] < 1.0
+    assert t["arc_min_area"] < t["arc_max_area"]
+    assert t["arc_min_aspect"] >= 1.0
 
 
 def test_sim_keys_present():
@@ -143,6 +151,16 @@ def test_fsm_accepts_the_shipped_config():
     fsm = MatchFSM(cfg, _Link(), {})
     assert fsm.state == "SERVICE"
     assert set(fsm.counts) == {TASK_SCAN, TASK_TURNTABLE, TASK_ALIGN}
+
+
+def test_debug_view_web_stream_keys_present():
+    """网页调试流的配置项：port 缺省 null = 不开，host 缺省听所有网卡。"""
+    cfg = load_config("config/default.yaml")["debug_view"]
+    for key in ("port", "host", "jpeg_quality", "max_width"):
+        assert key in cfg, f"debug_view 配置缺 {key}"
+    assert cfg["port"] is None, "缺省必须不开网页调试流"
+    assert 0 < cfg["jpeg_quality"] <= 100
+    assert cfg["max_width"] > 0
 
 
 def test_cfg_get_missing_raises():

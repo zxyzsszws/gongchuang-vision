@@ -40,7 +40,7 @@
 - 调试叠加图：画图不改原帧、面板文字全 ASCII、滑条写回同一份 dict、无显示器时降级、开着窗口不改变运行结果；
 - 自驱调试：请求长度与协议一致、收到结果前不发第二条、每条换新 seq（不命中去重）、任务 3 带 l/h、三条任务各自反复跑通；
 - 三圆位姿：半径过滤、共线与间距校验、180° 歧义取 |yaw| 小的解、尺度自洽、四个坐标系朝向与符号；
-- 虚线环（`target.dashed`）：闭合轮廓那一路认不出虚线环、打开后三个靶都能认出、最外圈半径不被并小、纸面纹理不会变成假靶、实线靶开了也不变；
+- 主圆检测（`ring_detect`）：链式单路径——虚线靶三个都能认出、最外圈半径不被并小、纸面纹理不会变成假靶、纯纹理不出靶、ROI 结果按偏移加回整图坐标、链上每一步都出图；
 - 识别过程（`--trace`）：每一步都留下文字、每个检出圆的取舍带原因、过程不改判定、叠加图多画一层、输出能被 GBK 控制台编码。
 
 `pytest.ini` 已设 `pythonpath=.`，在仓库根目录运行即可。
@@ -50,10 +50,10 @@
 ## 3. 三种运行模式
 
 ```bash
-python -m src.main --config config/default.yaml --mode sim|replay|live [--max-seconds 120] [--debug]
+python -m src.main --config config/default.yaml --mode sim|replay|live [--max-seconds 120] [--debug] [--port 8765]
 ```
 
-`--debug` 打开实时叠加图（见下文），`--no-debug` 强制关闭；不带这两个参数时看 `debug_view.enabled`。
+`--debug` 打开实时叠加图（见下文），`--no-debug` 强制关闭；不带这两个参数时看 `debug_view.enabled`。`--port` 额外开一个网页调试流（见「网页调试」一节），可以与 `--debug` 同时用，也可以只用网页、不开窗口。
 
 | 模式 | 链路 | 图像来源 | 需要的硬件 | 用途 |
 |---|---|---|---|---|
@@ -148,6 +148,23 @@ python -m src.main --mode live --debug-task align --debug --trace
 **记录过程不改变任何判定**：`trace` 只是把已经算出来的中间量留下，不参与任何分支，
 所以开着 `--trace` 与关掉它得到的 x、y、yaw 逐位相同。
 
+### 网页调试（`--port`，不需要显示器）
+
+目标机常常没有显示器，一个看画面的方式是弹出 OpenCV 窗口，另一个是把画面推到网页上。加 `--port` 就开一个**只读**的网页调试流：
+
+```bash
+python -m src.main --mode live --debug-task turntable --port 8765
+```
+
+启动后终端会打印可直接打开的地址，例如 `ws://192.168.31.135:8765/ws`。用同一局域网里任意一台电脑的浏览器打开 `frontend/index.html`（怎么托管见 `frontend/README.md`），在页面里填视觉那台机器的 `host:port` 就连上。
+
+- **看到的是同一份数据**：网页与 OpenCV 窗口共用 `DebugView` 每刷一次取到的那一份，不是另外再读一帧，也不重新检出。所以开着网页不会多付一次检测代价，两边的检出也不会差一帧。同时开着窗口和网页也行；只开网页不开窗口也行（不给 `--debug` 时窗口根本不建，没有显示器也不受影响，网页照样能用）。
+- **不改任何测量**：它只把数据放进队列，编码与发送在独立的线程里做；卡住的浏览器会被断开而不是拖住主循环。`tests/test_webstream.py` 有一条用例核对「开着网页跑出的结果与关着网页逐位相同」。
+- **传什么**：一份 JSON（帧号、时间、画面尺寸、每个圆靶、每个区域的颜色与占比、位移与静止时长、二维码框、最近一次位姿、面板文字）加一张原始画面的 JPEG。字段与字节布局全部写在 **`docs/debug-stream-v1.md`** 里；`frontend/` 只依赖那份文档，不引用仓库里任何别的文件。
+- **`--port` 与 `debug_view.port`**：命令行 `--port` 优先，其次是 `debug_view.port`（缺省 `null` 即不开）。`debug_view.host` 缺省 `0.0.0.0`（同一局域网都能看），只想本机看填 `127.0.0.1`。`jpeg_quality` / `max_width` 控制推给网页的图片大小。端口被占用时只打印一句警告，不影响主程序。
+- **只读**：本版本视觉 → 网页是单向的，网页不能改参数、不能发请求。要现调参数仍用 OpenCV 窗口的滑条。
+- 单独调试用的 `--debug-task` 与 `--port` 互不影响，可以一起用（`--debug-task turntable --debug --port 8765` 时窗口与网页都有）。
+
 ### 实时叠加图（调参数用）
 
 调参最费时间的不是改 yaml，而是改完不知道画面里到底发生了什么。加 `--debug` 会弹出一个窗口，把相机画面和识别结果画在一起：
@@ -165,14 +182,25 @@ python -m src.main --mode live --debug
 | 离光轴最近的那个 | 绿粗圈 + 十字 + 从光轴指过去的箭头 | 标签给半径、圈数、像素偏移与毫米偏移。它只是**参考**，不再是任务 3 的依据 |
 | 任务 2 的三个区域 | 按认出的颜色上色 + `R1 c4 0.85` | 圆心与半径来自 `turntable.regions`；标签是区域号、此刻认出的色号与圆内占比。没认出颜色的区域画成灰圈 `R1 -` |
 | 色块 | 按色号上色 + `c4` | `color_detect` 的原始输出，只作参考；任务 2 的颜色以区域读数为准 |
+| 二维码 | 黄框 + `QR1 123+456…` | 只在 `--debug-task scan` 时画：框沿着检出的四个角点连，码歪框也跟着歪；检出了却解不出来时标 `QR1 (not decoded)` |
+| 区域下方的运动行 | 与区域同色 `move 3.4px  still 1.25s` | 每个区域**这一帧相对上一张叠加图帧**动了多少像素、已经静止了多久。量不出来写 `-`，不拿 0 充数 |
 
 左上角面板给出 `mm/px`、`focal_px`、离光轴最近那个圆的偏移、三个区域此刻的读数（`regions R1:c4/0.85 …`）、当前检出参数，以及 FSM 的三条任务计数与 `bad`/`resend`。没有外参时 `mm/px` 会显式显示为 `-`，不会假装成 1.0。
 
-**只画当前在调的那一条任务。** 配了 `--debug-task` 时，画面上只画那一条任务相关的东西：`turntable` 只画三个区域与读数，同心圆和整幅画面的色块圈都不画、也不跑检出（虚线环那一路每帧要花约 0.1 秒）；`align` 只画同心圆；`scan` 什么都不画。面板上会多两行 `focus=task2` 与 `targets off`——**看不到这两行就说明跑的是改动之前的进程**。不带 `--debug-task` 时三条都画。
+**每个区域旁边写的是这一帧的实际值**，不是配置里的门限：
+
+- 圆的上方 `R1 c4 0.85`：区域号、此刻认出的色号与**圆内占比**。
+- 圆的下方 `move 3.4px  still 1.25s`：**相对上一张叠加图帧**动了多少像素、已经静止了多久。
+
+位移取该区域主导色最大连通块的质心差（`VisionPerceive._track_overlay_motion`）。没用相位相关：区域里大部分是静止的卡座和背景，相位相关会锁在不动的那部分上，物料在动它也报 0。位移 ≥ 1px 算「在动」，静止时间从那一刻起算。这两个数**只给现场看，不参与任何判定**——任务 2 的「刚刚停止」仍由帧差门判。量不出来时（第一帧、区域里没物料、前后两帧认出的色号不同）写 `-`；前后两帧色号变了按「动过」重新计时。刷新间隔是 `debug_view.interval_ms`（缺省 100ms），所以「上一帧」指上一张叠加图。
+
+**只画当前在调的那一条任务。** 配了 `--debug-task` 时，画面上只画那一条任务相关的东西：`turntable` 只画三个区域与读数，同心圆和整幅画面的色块圈都不画、也不跑检出（主圆检出每帧要花几十毫秒）；`align` 只画同心圆；`scan` 只画二维码的框，而且**窗口里是扫码相机（`camera.qr_index`）的画面**——扫码走的是那一路相机，主摄那张图对它毫无意义。面板上会多两行 `focus=task2` 与 `targets off`——**看不到这两行就说明跑的是改动之前的进程**；调 `scan` 时还会多出 `source=qr camera` 与 `qr boxes=N in this frame` 两行，看到 `source=main (no qr camera frame)` 就说明没配独立扫码相机，或那一帧没读到、回落到了主摄。不带 `--debug-task` 时三条都画，窗口里是主摄。
+
+**码框是现检的。** 框与文本来自叠加图正在显示的这一帧上的同一次检出（`qr_decode.locate_qr`），不是主流程上一次解码留下的——否则框画在这一帧、文本却是另一帧的，看着像「识别器认错位置」。面板上的 `qr=` 仍是主流程最近一次解码的结果，两者可能差一帧。
 
 **字号按屏幕上的字高算。** `debug_view.font_px`（缺省 18）是文字最终显示在屏幕上的高度，与画面分辨率、`debug_view.scale` 都无关——1600×1300 的画面配原先写死的 0.42 字高只有十来个像素，根本看不清。面板里最长的一行放不下时会自动缩小，不会被挤出画面。
 
-**滑条窗口**（`debug_view.trackbars: true`）能直接改 `search_radius`、`min_rings`、`min_circularity`、`min_fill`、`threshold_c`、`min_area`，拖完立刻生效——因为改的是 `VisionPerceive` 持有的同一份 dict。**但不会落盘**：调好之后要把数值抄回 `config/default.yaml`，否则下次启动又回到旧值。
+**滑条窗口**（`debug_view.trackbars: true`）能直接改 `search_radius`、`min_rings`、`min_dark`、`min_drop`、`threshold_c`、`min_area`，拖完立刻生效——因为改的是 `VisionPerceive` 持有的同一份 dict。**但不会落盘**：调好之后要把数值抄回 `config/default.yaml`，否则下次启动又回到旧值。
 
 按键：`q` 或 `Esc` 退出，`p` 暂停/继续，`s` 把当前叠加图存成 PNG（存到 `log_dir`）。
 
@@ -185,18 +213,22 @@ python -m src.main --mode live --debug
 - 默认**关闭**，且没有显示器时自动降级（只打印一行警告，主循环照常跑）。Jetson 上常常没有屏幕，没必要每次启动都试一次。
 - 文字标签会**主动避开左上角面板**。面板是最后画的、压在最上层，圆靠左上时它的标签正好落在面板底下——两层字互相盖住，看着像"没画出圆"。
 
-### 靶纸上的环是虚线时（`target.dashed`）
+### 主圆检测：只有虚线环这一条路径（链式流水线）
 
-`detect_circles` 走的是**闭合轮廓**：一条环带必须首尾相接成一条闭合曲线，才会
-得到圆度≈0.89、充满度≈0.98。靶纸上的环如果印成虚线，阈值之后每一段就是一条独立
-的小轮廓，圆度与充满度都只有 0.02~0.1，离 `min_circularity 0.70` /
-`min_fill 0.85` 差一个数量级——整圈都认不出来。
+`src/algorithms/ring_detect.py` 现在是链式实现，每一步只读上游产物、写自己的产物：
 
-这不是参数没调对。闭运算 3×3~11×11、高斯模糊 sigma 1~3、阈值块 25/51/101、
-阈值常数 5/10/20、先缩到 1/4~1 倍再检测，全试过，最好的一档只是把相邻两圈粘成
-一片（半径比真实外圈还大）。
+```
+CropROI | GaussianBlur | AdaptiveThreshold | MorphOpen
+| ExtractShortArcs | VoteCenters | SelectPeaks | RefineCenters
+| SampleProfiles | DetectRings | BuildTargets | PickMainTarget
+| MapResultsToFullImage
+```
 
-所以 `target.dashed: true` 会多跑一条**不要求闭合**的路径：
+早期有两条路径：闭合轮廓拟合（一条环带必须首尾相接成一条闭合曲线）与虚线环。
+靶纸上的环印成虚线时，闭合轮廓那一路**一条都认不出来**——圆度与充满度只有
+0.02~0.1，离门限差一个数量级；闭运算 3×3~11×11、高斯模糊 sigma 1~3、阈值块
+25/51/101、先缩到 1/4~1 倍再检测，全试过，最好的一档只是把相邻两圈粘成一片。
+既然靶纸就是虚线的，那一路留着只是每帧白花时间，所以只留虚线环这一条：
 
 1. 每一段短弧的主轴方向是环的切向，圆心在它的法向上。**同一个靶的所有环共用一个
    圆心**，所以让每段短弧沿自己的法向整条线投票，票数峰值就是候选圆心。这一步
@@ -206,22 +238,36 @@ python -m src.main --mode live --debug
 3. 一圈还要**细**：两侧 ±2~6 px 必须明显是白的（谷要比峰低 `min_drop`）。纹理是
    成片的白点，剖面上到处都亮，这一关直接把它们挡掉。
 
-两条路径的结果按圆心合并，环半径取并集；关掉 `dashed` 就退回原来的行为。
-实线靶不需要它，开了每帧多花约 0.1 秒（1600×1300 的画面）。
+**实线靶这条路径认不出来**：闭合环的轮廓面积远超 `arc_max_area`，不会成为短弧，
+也就没有票投给圆心。这是单路径的代价，靶纸是虚线的所以接受。
 
 | 键 | 缺省 | 含义 |
 |---|---|---|
-| `dashed` | `false` | 打开虚线环那一路 |
+| `search_radius` | `[10, 120]` | 半径搜索范围（像素），须覆盖最小圈到最外圈 |
+| `min_rings` | `3` | 至少几圈才认作一个靶 |
+| `roi` | `null` | 取框：`{rect: [x, y, w, h], relative: true, min_px: 32}`，缺省用整幅图 |
+| `gaussian_ksize` / `gaussian_sigma` | `5` / `0.0` | 二值化之前的高斯模糊；核 <=1 就是不模糊 |
+| `open_ksize` / `open_iter` | `3` / `1` | 找轮廓之前的开运算；**核太大会擦掉虚线短划** |
+| `threshold_block` / `threshold_c` | `25` / `10` | 自适应阈值的块大小（奇数）与常数 |
 | `min_dark` | `0.70` | 一圈上「暗」的占比下限 |
 | `min_drop` | `0.30` | 环两侧的谷要比峰低这么多 |
-| `arc_min_area` / `arc_max_area` | `8` / `2500` | 短弧的面积范围：太小是噪点，太大是已经闭合的环 |
+| `arc_min_area` / `arc_max_area` | `8` / `2500` | 短弧的面积范围：太小是噪点，太大是长条 / 大块背景 |
 | `arc_min_aspect` / `arc_max_len` | `1.6` / `70` | 短弧至少多细长、最长多少。圆点没有可靠方向，长直边（机器外壳、纸边）的法向不指向任何圆心 |
 | `seed_top` / `seed_sep_px` | `6` / `40` | 法向投票取几个峰值当候选圆心，峰值之间至少隔多远 |
+| `profile_angle` / `profile_bands` | `120` / `[-1.5, 0, 1.5]` | 沿圆周采样多少个角度、半径方向取几条线 |
+| `vote_blur` / `peak_rel` | `9` / `0.35` | 票数图的模糊核；只看最大票数的这个倍数以上再取峰 |
+| `refine_step` / `refine_rounds` / `refine_top_k` | `2.0` / `5` / `6` | 圆心爬山 |
+| `profile_margin` / `ring_merge_px` | `7` / `3.0` | 剖面认环 |
 
-**合并时不能用 `same_radius_ratio`。** 那是给闭合轮廓去重用的，相对差 0.12 在半径
-90 上就是 11px，足以把相邻两圈真环并成一圈——实测这张靶纸的环在
-55 / 61 / 68 / 79 / 90 / 101，相邻两圈只差 6~11px，用相对差会把最外圈（101）并进
-90.9 里，尺度跟着偏 10%。合并用的是绝对容差 `merge_radius_px`（缺省 3px）。
+**认环时不能用相对差判「同一圈」。** 相对差 0.12 在半径 90 上就是 11px，足以把相邻
+两圈真环并成一圈——实测这张靶纸的环在 55 / 61 / 68 / 79 / 90 / 101，相邻两圈只差
+6~11px，用相对差会把最外圈（101）并进 90.9 里，尺度跟着偏 10%。所以用的是绝对
+容差 `ring_merge_px`（缺省 3px）。
+
+**逐步出图调试**：`build_pipeline(cfg)` 组装的就是上面这条链，`Context.stepper` 传一个
+带 `show(title, canvas, lines)` 与 `show_plot(title, canvas)` 的对象，每一步就会画一张
+叠加图（`stepper` 为 `None` 时纯算法跑一遍，主流程就是这样）。逐张弹窗、存 PNG 的
+调试驱动放在被 `.gitignore` 忽略的 `debug/` 里，不进版本库。
 
 ## 4. 通信要点（细节见协议文档）
 
@@ -340,12 +386,12 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 | `camera_calib_file` | 相机外参（像素→毫米）。任务 2 不用它（区域是像素域的圆）；**任务 3 必须有效**：缺了程序照常启动，但任务 3 一律回「没准备好」，见下节 |
 | `sim` | `jitter_px` 观测抖动（像素）、`turntable_omega01` 转盘角速度（0.1°/s 为单位，600 = 60°/s 即 6 秒一圈）、`turntable_stop_after_s` 多少秒后停住（留空 = 一直转） |
 | `timing` | 与协议表 1-12 一一对应：`frame_interval_ms` 取帧间隔、`scan_timeout_s` 扫码超时、`turntable_timeout_s` 转盘超时、`max_bad_requests` 连续不合法上限 |
-| `target` | 同心圆检出参数：`search_radius` 半径搜索范围（像素）、`cluster_tol_px` 聚类容差、`min_rings` 至少几圈才认作靶、`min_circularity` 圆度门限、`min_fill` 充满度门限、`same_radius_ratio`/`dedup_px` 去重、`threshold_block`/`threshold_c` 自适应阈值；虚线环那一路见下节 `dashed` / `min_dark` / `min_drop` / `arc_*` / `seed_*` |
+| `target` | 主圆检出参数（链式单路径，全部键见上文「主圆检测」一节）：`search_radius` 半径搜索范围（像素）、`min_rings` 至少几圈才认作靶、`roi` 取框、`gaussian_*` / `open_*` 预处理、`threshold_block`/`threshold_c` 自适应阈值、`min_dark`/`min_drop` 认环、`arc_*` 短弧筛选、`seed_*` 投票取峰、`profile_*` / `vote_blur` / `peak_rel` / `refine_*` / `ring_merge_px` |
 | `circle` | 三圆位姿：`r_mm` 三个圆外圈的实际半径、**`spacing_mm` 相邻圆心距**、`radius_tol` 半径过滤容差 thr、`spacing_tol` 间距相对容差、`collinear_tol_px` 共线容差、`scale_tol` 尺度一致性上限、`diff_x/diff_y/diff_z` machine 原点相对 body 原点的偏移 |
 | `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 帧差门限、`hold_s` 静止要保持多久、`motion_roi` 帧差只看哪一块 |
 | `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调** |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl` |
-| `debug_view` | 实时叠加图：`enabled` 是否打开（默认关，命令行 `--debug`/`--no-debug` 可临时覆盖）、`interval_ms` 刷新间隔、`trackbars` 是否开滑条窗口、`scale` 显示缩放、`font_px` 文字在屏幕上的高度（缺省 18） |
+| `debug_view` | 实时叠加图：`enabled` 是否打开（默认关，命令行 `--debug`/`--no-debug` 可临时覆盖）、`interval_ms` 刷新间隔、`trackbars` 是否开滑条窗口、`scale` 显示缩放、`font_px` 文字在屏幕上的高度（缺省 18）；网页调试流：`port` 端口（缺省 `null` = 不开，命令行 `--port` 优先）、`host` 监听网卡（缺省 `0.0.0.0`）、`jpeg_quality` / `max_width` 推给网页的图片压缩质量与最长边上限 |
 | `debug_task` | 自驱调试（`--debug-task`）的缺省值：`repeat_interval_s` 两轮之间隔几秒、`align_l_mm` 任务 3 请求里的臂伸出长度、`camera_height_mm` 相机相对 machine 原点的高度。命令行同名参数优先 |
 | `replay_path` / `sim_images` | replay 的视频/图片目录；sim 的循环图片源 |
 

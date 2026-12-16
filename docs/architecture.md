@@ -24,7 +24,7 @@ flowchart TB
     subgraph L3["算法层 src/algorithms/（纯函数，不碰 I/O）"]
         CPOSE["circle_pose<br/>predict_radius_px / filter_by_radius<br/>solve_circle_pose"]
         TTALG["turntable<br/>make_judge / TurntableJudge<br/>FractionPresence / ContainmentPresence<br/>CentroidPresence"]
-        RINGD["ring_detect<br/>detect_circles / cluster_concentric<br/>detect_dashed_targets<br/>detect_targets / pick_main"]
+        RINGD["ring_detect（链式单路径）<br/>AlgorithmStep / Pipeline / Context<br/>build_pipeline / detect_targets / pick_main"]
         OTHERS["color_detect / qr_decode / qr_parse<br/>geometry / types"]
     end
 
@@ -32,6 +32,8 @@ flowchart TB
         VIS["VisionPerceive<br/>qr() / turntable() / targets()<br/>mm_per_px / focal_px / preview()"]
         SIM["SimScene<br/>qr() / turntable() / targets()<br/>advance(dt) / frame()"]
         DBG["debugview<br/>DebugView / draw / hud_lines<br/>apply_params（默认关闭）"]
+        WEB["webstream<br/>WebStream / push / build_frame<br/>--port，只读网页调试流（默认关闭）"]
+        FE["frontend/（仓库外可独立使用）<br/>index.html / stream.js / overlay.js<br/>只依赖 docs/debug-stream-v1.md"]
         LINK["MockMcu<br/>request_scan / turntable / align<br/>tick / poll / send"]
         SELF["selfdrive.SelfDriveLink<br/>--debug-task 时顶替电控<br/>不打开串口"]
         SER["SerialLink<br/>pyserial + StreamDecoder"]
@@ -64,9 +66,12 @@ flowchart TB
     FSM --> TTALG
 
     RUN -->|"debug_view.enabled 或 --debug"| DBG
+    RUN -->|"--port 或 debug_view.port"| WEB
     DBG -->|"preview() 复用检出缓存"| VIS
     DBG -->|"preview() 无抖动观测"| SIM
     DBG -->|"原地改 target / color"| CFG
+    DBG -->|"每帧同一份 PreviewData → push()"| WEB
+    WEB -->|"ws://host:port/ws（JSON + JPEG）"| FE
 
     VIS --> RINGD
     VIS --> OTHERS
@@ -235,7 +240,7 @@ flowchart LR
     CFG --> C2["serial<br/>port / baudrate"]
     CFG --> C3["timing<br/>frame_interval_ms / scan_timeout_s<br/>turntable_timeout_s / max_bad_requests"]
     CFG --> C4["sim<br/>jitter_px / turntable_omega01<br/>turntable_stop_after_s"]
-    CFG --> C5["target<br/>search_radius / min_rings<br/>min_circularity / min_fill / dedup_px"]
+    CFG --> C5["target<br/>search_radius / min_rings / roi<br/>gaussian_* / open_* / threshold_*<br/>min_dark / min_drop / arc_* / seed_*"]
     CFG --> C10["circle<br/>r_mm / spacing_mm / radius_tol<br/>spacing_tol / collinear_tol_px / scale_tol<br/>diff_x / diff_y / diff_z"]
     CFG --> C6["turntable<br/>regions / presence / min_fraction<br/>max_runner_up / min_inside_ratio<br/>motion_on / motion_off / hold_s / motion_roi"]
     CFG --> C7["color<br/>min_area / hsv_table"]
@@ -343,7 +348,7 @@ flowchart LR
         DP["data_from_perceive<br/>→ PreviewData"]
         DS["data_from_scene<br/>→ PreviewData"]
         HUD["hud_lines<br/>mm/px / focal_px / 偏移 / 阈值 / 计数"]
-        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块<br/>字号由 font_px 换算，focus 决定画哪一条任务"]
+        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块 / 二维码框<br/>字号由 font_px 换算，focus 决定画哪一条任务"]
         PANEL["draw_hud<br/>左上角半透明面板"]
     end
 
@@ -363,4 +368,8 @@ flowchart LR
 ```
 
 三条不能破的约束：画在**副本**上（否则绿圈会进下一帧的检测输入）；`preview()` 只读一帧并复用检出缓存（否则叠加图会让主流程多算一遍）；sim 走 `preview=True`（否则开着窗口跑出的位姿与关掉时不同）。
+
+调任务 1（`--debug-task scan`）时来源换成扫码相机：`preview(source="qr")` 读 `MultiCamera.qr_read()`，不跑同心圆与色块，只在这一帧上用 `qr_decode.locate_qr` 检一次二维码，框与文本都取自这一次检出——框与文本若各取一次，画面上会出现「框在这、文本却是上一帧的」。
+
+网页调试流（`--port`）挂在同一条取数链上：`DebugView.attach_sink(stream.push)` 之后，每次刷新的那一份 `PreviewData` 除了画到窗口，也交给 `WebStream.push()` 排进发送队列。`WebStream` 在独立线程里编码 JPEG、发 JSON，主循环只等一次入队。消息格式是独立契约 `docs/debug-stream-v1.md`，`frontend/` 只依赖那份文档；`tests/test_webstream.py` 用真实 socket 按文档收一遍并逐项对账。
 

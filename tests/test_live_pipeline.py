@@ -59,10 +59,22 @@ def _blank():
     return np.full((FRAME_H, FRAME_W, 3), 240, np.uint8)
 
 
-def _draw_ring(img, center, radii=(30, 45, 60), thickness=2):
+def _draw_ring(img, center, radii=(30, 45, 60), thickness=2,
+               dash_px=10.0, gap_px=5.0):
+    """把同心环画成虚线。
+
+    主圆检测现在只有「虚线环」这一条路径：实线闭合环的轮廓面积远超
+    ``arc_max_area``，不会成为短弧，所以合成图必须画成虚线才检得出来。
+    """
+    cx, cy = int(round(center[0])), int(round(center[1]))
     for r in radii:
-        cv2.circle(img, (int(round(center[0])), int(round(center[1]))),
-                   int(r), (0, 0, 0), thickness)
+        step = 360.0 * (dash_px + gap_px) / (2 * math.pi * r)
+        dash = 360.0 * dash_px / (2 * math.pi * r)
+        a = 0.0
+        while a < 360.0:
+            cv2.ellipse(img, (cx, cy), (int(r), int(r)), 0, a, a + dash,
+                        (0, 0, 0), thickness)
+            a += step
     return img
 
 

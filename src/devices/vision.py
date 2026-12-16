@@ -34,11 +34,18 @@
 当成真的同心圆检出，参数就越调越偏——这种错不会抛异常，只会让现场觉得「越调
 越奇怪」。
 """
+import time
+
 import cv2
+import numpy as np
 
 from ..algorithms.color_detect import (detect_colors, measure_regions,
                                        region_specs)
 from ..algorithms.ring_detect import detect_targets, pick_main
+
+# 叠加图上「这个区域没在动」的位移门限（像素）。相位相关量出来的位移在静止时
+# 是零点几像素的噪声，1px 以上才算真的动了。只给叠加图显示用，不参与任何判定。
+OVERLAY_STILL_PX = 1.0
 
 
 class VisionPerceive:
@@ -66,6 +73,13 @@ class VisionPerceive:
         self.last_readings = ()
         # 最近一次解出的二维码文本：只为调试叠加图显示，不参与任何判定
         self.last_qr_text = None
+        # 最近一次在叠加图那一帧上检出的二维码 (文本, 角点)：只为画框，不参与判定
+        self.last_qr_boxes = ()
+        # 叠加图专用：每个区域相对上一张叠加图帧的位移 (dx, dy) 与已经静止了多久
+        self.overlay_shift = {}
+        self.overlay_still_s = {}
+        self._ov_prev_readings = None
+        self._ov_still_since = {}
 
     # ---------- 帧与检出 ----------
 
@@ -78,6 +92,33 @@ class VisionPerceive:
             self._targets_cache = None
             self._blobs_cache = None
         return self._frame
+
+    def _read_qr(self):
+        """扫码相机的最新帧；没有独立扫码相机时回落到主摄。
+
+        不碰主摄的检出缓存：两路画面不能混着算，否则同心圆与色块会对着一张根本
+        不是主摄的画面检出。
+        """
+        reader = getattr(self._cam, "qr_read", None)
+        if reader is None:
+            return self._read()
+        ok, img = reader()
+        return img if ok and img is not None else None
+
+    @property
+    def has_qr_camera(self) -> bool:
+        """是否配了独立的扫码相机（``camera.qr_index`` 与主摄不同）。"""
+        return getattr(self._cam, "qr_read", None) is not None
+
+    @property
+    def qr_from_main(self) -> bool:
+        """最近一次读扫码相机是不是回落到主摄（没配，或那一帧没读到）。"""
+        return bool(getattr(self._cam, "qr_from_main", False))
+
+    @property
+    def qr_boxes(self):
+        """叠加图那一帧上检出的二维码 ``[(文本, 角点 (N,2)), ...]``。"""
+        return self.last_qr_boxes
 
     def _detect(self):
         img = self._read()
@@ -227,21 +268,64 @@ class VisionPerceive:
         self._last_motion = diff
         return diff
 
+    def _track_overlay_motion(self, readings):
+        """每个区域相对**上一张叠加图帧**动了多少像素、已经静止了多久。
+
+        只给调试叠加图看，**不参与任何判定**：任务 2 的「刚刚停止」由 ``turntable``
+        的帧差门判。这里量的是物料本身在画面上挪了多少，现场能一眼看出「到底是
+        没动，还是动了但没到门限」。
+
+        位移取该区域主导色最大连通块的质心差——比在区域里做相位相关可靠：区域
+        里大部分是静止的卡座和背景，相位相关会锁在不动的那部分上，物料动它也报 0。
+        只有前后两帧认出的**同一个色号**、且都真的量到了连通块时才给位移；颜色变
+        了说明有东西经过，按「动过」处理并重新计时。
+        """
+        now = time.monotonic()
+        prev = self._ov_prev_readings or {}
+        self._ov_prev_readings = {r.index: r for r in readings}
+        shift, still = {}, {}
+        for r in readings:
+            p = prev.get(r.index)
+            d = None
+            if (p is not None and r.color > 0 and p.color == r.color
+                    and r.inside_ratio > 0 and p.inside_ratio > 0):
+                d = (float(r.blob_center[0] - p.blob_center[0]),
+                     float(r.blob_center[1] - p.blob_center[1]))
+            shift[r.index] = d
+            if d is None:
+                # 量不出来（第一帧、颜色变了、区域里没物料）：如实留空，不猜
+                still[r.index] = None
+                self._ov_still_since.pop(r.index, None)
+                continue
+            if float(np.hypot(d[0], d[1])) >= OVERLAY_STILL_PX:
+                self._ov_still_since[r.index] = now
+            else:
+                self._ov_still_since.setdefault(r.index, now)
+            still[r.index] = now - self._ov_still_since[r.index]
+        self.overlay_shift, self.overlay_still_s = shift, still
+
     def __getitem__(self, key):
         return getattr(self, key)
 
     # ---------- 调试叠加图 ----------
 
-    def preview(self, with_targets=True, with_blobs=True):
+    def preview(self, with_targets=True, with_blobs=True, source="main"):
         """给调试叠加图取一帧：``(画面, 同心圆靶列表, 原始色块)``。
 
         与 ``ring`` / ``turntable`` 共用同一份检出缓存，所以**同一帧**只算一次：
         主流程刚算完的那一帧可以直接画出来，反过来叠加图算过的也不会白算。
 
         ``with_targets=False`` 时**不跑同心圆检出**、返回空列表：只调任务 1/2 时
-        那些圆既不会画也不参与判定，而虚线环那一路每帧要花约 0.1 秒。
+        那些圆既不会画也不参与判定。
         ``with_blobs=False`` 时不跑整幅画面的色块检出：只调一条任务时那些色块圈
         不是判据，画上去只会盖住要看的东西。
+        ``source="qr"`` 时读**扫码相机**的画面并原样返回：调任务 1 时要看的是
+        扫码相机拍到什么，主摄那张图对它毫无意义。这一路不跑同心圆、不跑色块、
+        不碰主摄的缓存，只在**这一帧**上检一次二维码（结果放在 ``qr_boxes``）——
+        框必须画在正在显示的这张图上，框与文本都得是同一帧的。
+
+        主摄这一路还会顺带量出每个区域相对上一张叠加图帧的位移与静止时长
+        （``overlay_shift`` / ``overlay_still_s``），只给叠加图写在区域旁边。
 
         这里会主动读一帧新画面（调参时想看到的是"现在"）。代价是这一帧之后
         主流程的检测会重算一次——所以只在 ``debug_view.enabled`` 打开时才会调用，
@@ -250,6 +334,15 @@ class VisionPerceive:
         相机没帧时返回 ``None``（不是空元组）：调用方要区分「没有画面」与
         「画面里什么都没有」，前者要提示相机没开。
         """
+        if source == "qr":
+            from ..algorithms.qr_decode import locate_qr
+
+            img = self._read_qr()
+            if img is None:
+                return None
+            model_dir = (self._cfg.get("camera") or {}).get("qr_model_dir")
+            self.last_qr_boxes = tuple(locate_qr(img, model_dir))
+            return img, [], ()
         img = self._read()
         if img is None:
             return None
@@ -269,4 +362,5 @@ class VisionPerceive:
         # 区域读数按「这一帧」重算一遍：叠加图画的是新帧，读数不能是上一帧的
         self.last_readings = measure_regions(
             img, self._regions, self._color_cfg.get("hsv_table") or {})
+        self._track_overlay_motion(self.last_readings)
         return img, targets, blobs

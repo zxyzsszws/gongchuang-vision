@@ -1,7 +1,7 @@
 mode: sim
 camera:
   main_index: "meta/color detect1.mp4"          # 主摄（主圆识别、转盘颜色）
-  qr_index: 1            # 扫码相机（花雀广角）；与 main_index 相同则复用主摄
+  qr_index: 0            # 扫码相机（花雀广角）；与 main_index 相同则复用主摄
   qr_model_dir: ""       # WeChatQRCode 4 个模型所在目录；留空=OpenCV 内建缺省（辨识率低）
   width: 1600
   height: 1300
@@ -29,36 +29,38 @@ timing:
   turntable_timeout_s: 12
   max_bad_requests: 5
 
-# 主圆检测（同心圆聚类）
+# 主圆检测（同心圆靶）—— 链式流水线，只有「虚线环」这一条路径
 #   search_radius: 半径搜索范围（像素），须覆盖最小圈到最外圈
-#   cluster_tol_px: 圆心聚类容差，多圈同心圆的圆心误差远小于此值
 #   min_rings: 至少几圈才认作一个靶（单个孤立的圆无法与杂散圆区分）
-#   min_circularity: 圆度门限（4πA/P²，正圆=1.0），低于此值视为非圆轮廓
-#   min_fill: 充满度门限（轮廓面积/最小外接圆面积）。圆与椭圆都≈1.0，正方形仅 0.64，
-#             这是区分「圆」与「方形/多边形」最有效的判据
-#   same_radius_ratio: 半径相对差低于此值视为同一圈的重复检出
-#   dedup_px: 环带内、外两条轮廓会被各检出一次，圆心距与半径差都小于此值时去重
-#   threshold_block / threshold_c: 自适应阈值的块大小与常数
-#   dashed: 靶纸上的环是**虚线**时打开。默认关：实线靶不需要它，开了每帧多花约 0.1 秒
-#           打开后多跑一条「不要求闭合」的路径：短弧沿法向投票找圆心，
-#           再沿圆周数每一圈的完整度。两条路径的结果按圆心合并，环半径取并集
+#   roi: 取框。所有步骤之前裁一次，后续全部在框内做，结果再按偏移加回整图坐标。
+#        null = 用整幅图（缺省）。要填就写 {rect: [x, y, w, h], relative: true, min_px: 32}：
+#        relative=true 时 rect 是 0~1 的比例；min_px 是边长下限，小于它就退回整图。
+#        现场量好再填——不填也不会把相机画面裁掉一块。
+#   gaussian_ksize / gaussian_sigma: 二值化之前的高斯模糊，压纸面纹理与噪点；
+#        核 <=1 就是不模糊。sigma 填 0 = 由核大小自动推
+#   open_ksize / open_iter: findContours 之前的开运算，去掉孤立小白点与毛刺；
+#        **核太大会擦掉虚线短划**，调大之前先看叠加图
+#   threshold_block / threshold_c: 自适应阈值的块大小（必须是奇数）与常数
 #   min_dark: 一圈上「暗」的占比下限。真环 0.8~1.0，纸面纹理堆出来的假峰 0.44~0.58
 #   min_drop: 环两侧 ±2~6px 必须是白的，谷要比峰低这么多。挡住成片的白点纹理
-#   arc_min_area / arc_max_area: 短弧的面积范围。太小是噪点，太大是已经闭合的环
+#   arc_min_area / arc_max_area: 短弧的面积范围。太小是噪点，太大是长条 / 大块背景
 #   arc_min_aspect / arc_max_len: 短弧至少多细长、最长多少。圆点没有可靠方向，
 #           长直边（机器外壳、纸边）的法向不指向任何圆心
 #   seed_top / seed_sep_px: 法向投票取几个峰值当候选圆心，峰值之间至少隔多远
+#   profile_angle / profile_bands: 沿圆周采样多少个角度、半径方向上取几条线
+#   vote_blur / peak_rel: 票数图的模糊核；只看「最大票数的这个倍数」以上再排序取峰
+#   refine_step / refine_rounds / refine_top_k: 圆心爬山（步长、轮数、评分取前几强）
+#   profile_margin / ring_merge_px: 剖面认环时峰值两侧看多远、相邻两峰差多少算同一圈
 target:
   search_radius: [10, 120]
-  cluster_tol_px: 12.0
   min_rings: 3
-  min_circularity: 0.70
-  min_fill: 0.85
-  same_radius_ratio: 0.12
-  dedup_px: 3.0
+  roi: null
+  gaussian_ksize: 5
+  gaussian_sigma: 0.0
+  open_ksize: 3
+  open_iter: 1
   threshold_block: 25
   threshold_c: 10
-  dashed: true
   min_dark: 0.70
   min_drop: 0.30
   arc_min_area: 8.0
@@ -67,6 +69,15 @@ target:
   arc_max_len: 70.0
   seed_top: 6
   seed_sep_px: 40.0
+  profile_angle: 120
+  profile_bands: [-1.5, 0.0, 1.5]
+  vote_blur: 9
+  peak_rel: 0.35
+  refine_step: 2.0
+  refine_rounds: 5
+  refine_top_k: 6
+  profile_margin: 7
+  ring_merge_px: 3.0
 
 # 三圆位姿（任务码 3）。三个共线、等距、等半径的圆构成 circle sys：
 #   原点 = 中间圆圆心；X 指向 yaw≈0 时画面左侧那个圆；Y 垂直于连线；Z 垂直地面朝上。
@@ -131,7 +142,7 @@ turntable:
   min_inside_ratio: 0.95
   motion_on: 2.0
   motion_off: 1.0
-  hold_s: 0.25
+  hold_s: 0.1
   motion_roi: null
 
 # 物料颜色分割（转盘三个区域的颜色识别用）
@@ -176,12 +187,23 @@ sim_images: tests/fixtures/imgs
 #              面板那一行太宽时会自动缩小，不会超出画面
 # 注意：叠加图画在帧的副本上，不影响识别；但调参结果只在本次运行有效，
 #       调好之后要把数值抄回本文件，否则下次启动又回到旧值。
+#   port:      网页调试流。填了端口号就把它开在这个端口上（命令行 --port 优先），
+#              浏览器打开 frontend/index.html 并填 host:port 就能看到画面与调试信息。
+#              它不需要显示器，所以目标机上也能用；格式见 docs/debug-stream-v1.md
+#   host:      监听哪个网卡。缺省 0.0.0.0 = 所有网卡（同一局域网的电脑都能看）；
+#              只想本机看就填 127.0.0.1
+#   jpeg_quality / max_width: 推给网页的图片压缩质量（0~100）与最长边上限（像素）。
+#              画面大、网络慢时调小它们
 debug_view:
   enabled: false
   interval_ms: 100
   trackbars: true
   scale: 1.0
   font_px: 18
+  port: null
+  host: "0.0.0.0"
+  jpeg_quality: 80
+  max_width: 1280
 
 # 自驱调试（命令行 --debug-task scan|turntable|align）：视觉自己反复发这一条请求，
 # 不等电控、也不打开串口，一直重复到 Ctrl-C 或 --max-seconds。参数命令行优先。

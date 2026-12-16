@@ -11,6 +11,8 @@ V2.2.0 的视觉只做三件事，全部**按需应答**，所以装配很轻：
 - ``--debug``：弹出实时叠加图，把识别结果画在画面上并带滑条，用来现调参数。
 - ``--debug-task scan|turntable|align``：自驱调试。视觉自己反复发这一条请求、
   不等电控，也不打开串口，一直重复到按 Ctrl-C 或到 ``--max-seconds``。
+- ``--port N``：在这个端口上提供网页调试流（只读，见 ``docs/debug-stream-v1.md``），
+  浏览器用 ``frontend/`` 里的页面连上来即可看到画面与调试信息。不需要显示器。
 """
 import argparse
 import time
@@ -93,7 +95,7 @@ def _selfdrive_link(cfg, debug_task, repeat_interval=None, align_l_mm=None,
 
 def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
         repeat_interval=None, align_l_mm=None, camera_height_mm=None,
-        trace=False):
+        trace=False, port=None):
     cfg = load_config(cfg_path)
 
     if debug_task:
@@ -128,7 +130,11 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
     # 它只在主循环里按固定间隔刷一帧，不改任何测量行为。
     view = None
     want_debug = _debug_enabled(cfg) if debug is None else bool(debug)
-    if want_debug:
+    # 网页调试流：给了端口就开，而且不需要显示器。它与窗口共用同一次取数，
+    # 所以开着网页不会再多读一帧相机、也不会多算一遍检出。
+    stream = _build_stream(cfg, mode, port,
+                           link.task if debug_task else None)
+    if want_debug or stream is not None:
         from .devices.debugview import DebugView
 
         dv = cfg.get("debug_view") or {}
@@ -136,11 +142,15 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
                          trackbars=dv.get("trackbars", True),
                          scale=dv.get("scale", 1.0),
                          log_dir=cfg.get("log_dir", "logs"),
-                         trace=bool(trace),
+                         trace=bool(trace) or stream is not None,
                          # 自驱调试只调一条任务：画面上只画那一条相关的东西，
                          # 别的任务既不画也不算（任务 3 的同心圆每帧要花约 0.1 秒）
                          focus_task=link.task if debug_task else None,
-                         font_px=dv.get("font_px", 18.0))
+                         font_px=dv.get("font_px", 18.0),
+                         # 只要网页、不要窗口：窗口连建都不建，数据照样取
+                         headless=not want_debug)
+        if stream is not None:
+            view.attach_sink(stream.push)
 
     if debug_task:
         print("[自驱调试] 反复执行「%s」，每 %.2fs 一轮；"
@@ -180,7 +190,35 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
 
     if view is not None:
         view.close()
+    if stream is not None:
+        stream.close()
     return fsm
+
+
+def _build_stream(cfg, mode, port, focus):
+    """按命令行与配置装配网页调试流；没给端口就返回 None。
+
+    端口命令行优先，其次是 ``debug_view.port``。装配失败（端口被占用）只提示
+    一句，不影响比赛程序——它是调试的旁路，不该因为一个端口把主程序带倒。
+    """
+    want = port
+    if want is None:
+        want = (cfg.get("debug_view") or {}).get("port")
+    if want in (None, 0, "", False):
+        return None
+    from .devices.webstream import WebStream
+
+    dv = cfg.get("debug_view") or {}
+    stream = WebStream(want, host=dv.get("host", "0.0.0.0"), mode=mode,
+                       focus=focus, interval_ms=dv.get("interval_ms", 100),
+                       cfg=cfg, jpeg_quality=dv.get("jpeg_quality", 80),
+                       max_width=dv.get("max_width", 1280))
+    if not stream.start():
+        return None
+    print("[网页调试] 已开启，在浏览器里打开（与视觉在同一局域网的电脑）：")
+    for url in stream.urls():
+        print("    %s" % url)
+    return stream
 
 
 def _debug_enabled(cfg):
@@ -215,6 +253,9 @@ def main(argv=None):
     ap.add_argument("--trace", action="store_true", default=False,
                     help="打印任务 3 的完整识别过程（检出→半径过滤→尺度校验→"
                          "挑三圆→消歧→换算），叠加图同时画出保留/舍去的圆与 circle sys")
+    ap.add_argument("--port", type=int, default=None,
+                    help="在这个端口上提供网页调试流（--debug-task、--debug 可照常叠加）；"
+                         "缺省读 debug_view.port，都没给就不开")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     setup_logging(cfg.get("log_dir", "logs"))  # 结构化 JSONL 运行日志（复盘用）
@@ -223,7 +264,7 @@ def main(argv=None):
               debug=args.debug, debug_task=args.debug_task,
               repeat_interval=args.repeat_interval,
               align_l_mm=args.align_l, camera_height_mm=args.align_height,
-              trace=args.trace)
+              trace=args.trace, port=args.port)
     for e in fsm.log_events:  # 状态迁移与关键事件
         print(e)
     # 视觉单元是按需应答的仪器，不判断比赛何时结束，因此没有「完成」这个终态。

@@ -1,0 +1,9 @@
+{
+  "name": "gongchuang-vision-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "gongchuang-vision 的网页调试界面。零构建、零依赖：直接打开 index.html，或用任意静态服务器托管本目录。",
+  "scripts": {
+    "start": "node serve.js"
+  }
+}

@@ -1,0 +1,136 @@
+:root {
+  --bg: #1b1b1b;
+  --panel: #242424;
+  --line: #3a3a3a;
+  --text: #e6e6e6;
+  --dim: #9a9a9a;
+  --accent: #3cc8e6;
+  --ok: #3cdc3c;
+  --warn: #ffdc3c;
+  --bad: #f03c3c;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+h1 { font-size: 16px; margin: 0; font-weight: 600; }
+h2 { font-size: 13px; margin: 0 0 6px; color: var(--dim); font-weight: 600;
+     text-transform: none; letter-spacing: 0; }
+h2 small { font-weight: 400; color: var(--dim); margin-left: 6px; }
+
+form { display: flex; align-items: center; gap: 6px; }
+
+input[type="text"] {
+  background: #141414;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font: inherit;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+button, select {
+  background: #2e2e2e;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover, select:hover { border-color: var(--accent); }
+button:disabled, select:disabled { opacity: 0.5; cursor: default; }
+
+.state { font-size: 13px; padding: 2px 10px; border-radius: 10px; background: #333; }
+.state.open { background: #173d17; color: var(--ok); }
+.state.connecting, .state.reconnecting { background: #3d3417; color: var(--warn); }
+.state.error { background: #3d1717; color: var(--bad); }
+.state.idle { color: var(--dim); }
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  height: calc(100% - 49px);
+}
+
+.view { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.stage { position: relative; flex: 1; min-height: 0; display: flex;
+         align-items: center; justify-content: center; background: #141414; }
+canvas { display: block; background: #141414; max-width: 100%; max-height: 100%; }
+
+/* 左上角的面板。盖在画面上，所以字号小、底色半透明；标签压在它下面时关掉即可 */
+.hud {
+  position: absolute; top: 0; left: 0; max-width: 100%;
+  padding: 5px 8px; background: rgba(0, 0, 0, 0.62);
+  font: 12px/1.4 ui-monospace, Consolas, monospace; color: #f5f5f5;
+  white-space: pre; pointer-events: none;
+}
+
+.toolbar {
+  display: flex;
+  gap: 18px;
+  padding: 6px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  user-select: none;
+}
+.toolbar label { display: flex; align-items: center; gap: 6px; }
+.toolbar select { padding: 2px 6px; }
+
+aside {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+aside section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+aside section.grow { flex: 1; display: flex; flex-direction: column; min-height: 160px; }
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td { padding: 2px 6px 2px 0; vertical-align: top; }
+td:first-child { color: var(--dim); white-space: nowrap; width: 42%; }
+td.num { text-align: right; font-family: ui-monospace, Consolas, monospace; }
+
+.box { font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+       white-space: pre-wrap; color: var(--text); }
+.box.none { color: var(--dim); font-family: inherit; }
+
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+          margin-right: 5px; vertical-align: -1px; background: var(--line); }
+.na { color: var(--dim); }
+
+.log { flex: 1; overflow-y: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+.log .ev { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px solid #2c2c2c; }
+.log .ev .id { color: var(--dim); width: 40px; flex: none; text-align: right; }
+.log .ev .t { color: var(--dim); width: 58px; flex: none; }
+.log .ev .kind { color: var(--accent); flex: none; }
+.log .ev.replay { opacity: 0.6; }
+.log .ev.bad .kind { color: var(--bad); }
+
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; height: auto; }
+  .view { height: 60vh; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+}

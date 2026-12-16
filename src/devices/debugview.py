@@ -53,7 +53,7 @@ import numpy as np
 
 from ..algorithms.color_detect import region_specs
 from ..algorithms.ring_detect import pick_main
-from ..core.protocol import TASK_ALIGN, TASK_TURNTABLE
+from ..core.protocol import TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE
 
 # ---------- 叠加图配色（BGR） ----------
 WHITE = (245, 245, 245)
@@ -103,6 +103,16 @@ class PreviewData:
     pose: object = None
     # 只画这一条任务相关的内容（任务码）；None = 三条都画
     focus: int | None = None
+    # 画面来自哪一路相机：main = 主摄，qr = 扫码相机（调任务 1 时用）
+    source: str = "main"
+    # 这一帧上检出的二维码 [(文本, 角点 (N,2))]，只用来画框
+    qr_boxes: tuple = ()
+    # 每个区域相对上一张叠加图帧的位移 {区域号: (dx, dy)}；量不出来时是 None
+    region_shift: dict = field(default_factory=dict)
+    # 每个区域已经静止了多久（秒）{区域号: 秒}；量不出来时是 None
+    region_still_s: dict = field(default_factory=dict)
+    # 相机没给画面时的原因（如 "no frame from camera"）；有画面时为 None
+    note: str | None = None
 
 
 # ---------- 画图（纯函数，可在无显示环境单测） ----------
@@ -187,6 +197,17 @@ def _same_target(a, b):
         return False
 
 
+def region_motion_text(shift, still):
+    """区域旁边那一行：``move 3.6px  still 1.25s``。
+
+    ``shift`` 是 ``(dx, dy)`` 或 None，``still`` 是秒或 None。量不出来时写 ``-``：
+    「没动」与「量不出来」在调参时是两回事，拿 0 充数会让人以为转盘停了。
+    """
+    move = "-" if shift is None else "%.1fpx" % math.hypot(shift[0], shift[1])
+    rest = "-" if still is None else "%.2fs" % still
+    return "move %s  still %s" % (move, rest)
+
+
 def draw(img, data: PreviewData, avoid=None, font_scale=1.0):
     """把识别结果画到 ``img`` 上（原地修改并返回）。调用方必须传副本。
 
@@ -249,6 +270,11 @@ def draw(img, data: PreviewData, avoid=None, font_scale=1.0):
             label += " -"
         _text(img, label, (c[0] - r, c[1] - r - 6), col, BASE_FONT * fs,
               avoid=avoid)
+        # 区域旁边写「这一帧相对上一帧动了多少 px」与「已经停了多久」。
+        # 这两个数只给现场看，不参与判定：量不出来就写 -，绝不拿 0 充数。
+        _text(img, region_motion_text((data.region_shift or {}).get(region.index),
+                                      (data.region_still_s or {}).get(region.index)),
+              (c[0] - r, c[1] + r + 16), col, BASE_FONT * fs, avoid=avoid)
 
     # 色块：按色号上色，圈上只标色号
     for b in data.blobs_px:
@@ -261,6 +287,27 @@ def draw(img, data: PreviewData, avoid=None, font_scale=1.0):
                              0.40 * fs, 1)[0][0]
         _text(img, label, (c[0] - lw // 2, c[1] + rr + 14), col, 0.40 * fs,
               avoid=avoid)
+
+    # 二维码：按检出的角点连成框。码是歪的，框也跟着歪——外接矩形会把旁边的
+    # 东西一起框进来，看着像「检测器把范围认大了」。
+    for i, box in enumerate(data.qr_boxes, 1):
+        try:
+            text, pts = box
+            poly = np.round(np.asarray(pts, dtype=float)).astype(np.int32)
+        except (TypeError, ValueError):
+            continue
+        if poly.shape[0] < 3:
+            continue
+        cv2.polylines(img, [poly.reshape(-1, 1, 2)], True, YELLOW, 2, cv2.LINE_AA)
+        x1 = int(poly[:, 0].min())
+        y1 = int(poly[:, 1].min())
+        label = "QR%d" % i
+        # 只画 ASCII：Hershey 字体没有中文字形，非 ASCII 的文本会变成一串问号
+        if isinstance(text, str) and text and text.isascii():
+            label += " " + text
+        elif isinstance(text, str) and not text:
+            label += " (not decoded)"
+        _text(img, label, (x1, y1 - 6), YELLOW, BASE_FONT * fs, avoid=avoid)
 
     if data.pose is not None:
         draw_pose_trace(img, data.pose, avoid=avoid, font_scale=fs)
@@ -347,6 +394,15 @@ def hud_lines(cfg, data: PreviewData, fsm=None, fps=0.0):
     if data.focus is not None:
         lines.append("focus=task%d (only this task is drawn)" % data.focus)
 
+    if data.source == "qr":
+        lines.append("source=qr camera (camera.qr_index)")
+    elif data.focus == TASK_SCAN:
+        lines.append("source=main (no qr camera frame)")
+
+    if data.focus == TASK_SCAN:
+        # 调扫码时最要紧的一句话：这一帧上到底看没看到码
+        lines.append("qr boxes=%d in this frame" % len(data.qr_boxes))
+
     if data.focus not in (None, TASK_ALIGN):
         # 只调任务 1/2 时不画同心圆：既不是这一轮在判的东西，又每帧白花约 0.1 秒
         lines.append("targets off")
@@ -376,9 +432,9 @@ def hud_lines(cfg, data: PreviewData, fsm=None, fps=0.0):
 
     t = cfg.get("target") or {}
     sr = t.get("search_radius") or ["-", "-"]
-    lines.append("target r=[%s,%s] n>=%s circ=%s fill=%s thr_c=%s" % (
-        sr[0], sr[1], t.get("min_rings", "-"), t.get("min_circularity", "-"),
-        t.get("min_fill", "-"), t.get("threshold_c", "-")))
+    lines.append("target r=[%s,%s] n>=%s dark=%s drop=%s thr_c=%s" % (
+        sr[0], sr[1], t.get("min_rings", "-"), t.get("min_dark", "-"),
+        t.get("min_drop", "-"), t.get("threshold_c", "-")))
 
     c = cfg.get("color") or {}
     lines.append("color min_area=%s   [q]uit [p]ause [s]napshot" % (
@@ -413,13 +469,17 @@ def _wants(focus, task):
     return focus is None or focus == task
 
 
-def _preview_call(perceive, with_targets, with_blobs):
-    """调 ``VisionPerceive.preview``；老签名（没有这两个参数）也能用。"""
+def _preview_call(perceive, with_targets, with_blobs, source="main"):
+    """调 ``VisionPerceive.preview``；老签名（少这几个参数）也能用。"""
     fn = perceive.preview
     try:
-        return fn(with_targets=with_targets, with_blobs=with_blobs)
+        return fn(with_targets=with_targets, with_blobs=with_blobs,
+                  source=source)
     except TypeError:
-        return fn()
+        try:
+            return fn(with_targets=with_targets, with_blobs=with_blobs)
+        except TypeError:
+            return fn()
 
 
 def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
@@ -427,15 +487,24 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
     """live/replay：从 ``VisionPerceive`` 取一帧与它的检出结果。
 
     ``focus`` 是任务码：只画那一条任务相关的东西。任务 1/2 时连同心圆检出都不跑
-    （``preview(with_targets=False)``），省掉每帧约 0.1 秒；只调一条任务时也不画
-    整幅画面的色块圈——它们不是任何一条任务的判据，画上去只会盖住要看的东西。
+    （``preview(with_targets=False)``）；只调一条任务时也不画整幅画面的色块圈——
+    它们不是任何一条任务的判据，画上去只会盖住要看的东西。
+
+    **任务 1 看的是扫码相机**：``focus == TASK_SCAN`` 时读 ``camera.qr_index``
+    那路画面（没配独立扫码相机时回落到主摄），主摄那张图对扫码毫无意义。
     """
     want_targets = _wants(focus, TASK_ALIGN)
     want_regions = _wants(focus, TASK_TURNTABLE)
     want_blobs = focus is None
-    got = _preview_call(perceive, want_targets, want_blobs)
+    # 任务 1 要看扫码相机；没配独立扫码相机时它本来就回落到主摄，面板上如实写
+    has_qr_cam = bool(getattr(perceive, "has_qr_camera", False))
+    source = "qr" if (focus == TASK_SCAN and has_qr_cam) else "main"
+    got = _preview_call(perceive, want_targets, want_blobs, source)
     if got is None:
         return None
+    if source == "qr" and bool(getattr(perceive, "qr_from_main", False)):
+        # 扫码相机这一帧没读到，MultiCamera 回落到主摄：面板上不能写 qr
+        source = "main"
     canvas, targets, blobs_px = got
     h, w = canvas.shape[:2]
     size = (w, h)
@@ -457,7 +526,14 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
                        qr_text=getattr(perceive, "last_qr_text", None),
                        pose=getattr(fsm, "last_pose", None)
                        if show_pose and want_targets else None,
-                       focus=focus)
+                       focus=focus, source=source,
+                       qr_boxes=tuple(getattr(perceive, "qr_boxes", ()) or ())
+                       if focus == TASK_SCAN else (),
+                       region_shift=dict(getattr(perceive, "overlay_shift", {})
+                                         or {}) if want_regions else {},
+                       region_still_s=dict(
+                           getattr(perceive, "overlay_still_s", {}) or {})
+                       if want_regions else {})
     data.hud = hud_lines(cfg, data, fsm, fps)
     return data
 
@@ -511,7 +587,7 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False,
                        qr_text=getattr(scene, "last_qr_text", None),
                        pose=getattr(fsm, "last_pose", None)
                        if show_pose and want_targets else None,
-                       focus=focus)
+                       focus=focus, source="sim")
     data.hud = hud_lines(cfg, data, fsm, fps)
     return data
 
@@ -529,10 +605,10 @@ def _trackbar_specs(cfg):
         ("r_lo", 300, max(0, min(300, lo))),
         ("r_hi", 300, max(0, min(300, hi))),
         ("rings", 8, max(0, min(8, int(t.get("min_rings", 3))))),
-        ("circ_pct", 100, max(0, min(100, int(round(
-            float(t.get("min_circularity", 0.70)) * 100))))),
-        ("fill_pct", 100, max(0, min(100, int(round(
-            float(t.get("min_fill", 0.85)) * 100))))),
+        ("dark_pct", 100, max(0, min(100, int(round(
+            float(t.get("min_dark", 0.70)) * 100))))),
+        ("drop_pct", 100, max(0, min(100, int(round(
+            float(t.get("min_drop", 0.30)) * 100))))),
         ("thr_c", 60, max(0, min(60, int(t.get("threshold_c", 10))))),
         ("min_area", 5000, max(0, min(5000, int(c.get("min_area", 800))))),
     ]
@@ -552,11 +628,10 @@ def apply_params(cfg, vals):
             t["search_radius"] = [lo, hi]
         if "rings" in vals:
             t["min_rings"] = max(1, int(vals["rings"]))
-        if "circ_pct" in vals:
-            t["min_circularity"] = min(1.0, max(0.05,
-                                               int(vals["circ_pct"]) / 100.0))
-        if "fill_pct" in vals:
-            t["min_fill"] = min(1.0, max(0.05, int(vals["fill_pct"]) / 100.0))
+        if "dark_pct" in vals:
+            t["min_dark"] = min(1.0, max(0.05, int(vals["dark_pct"]) / 100.0))
+        if "drop_pct" in vals:
+            t["min_drop"] = min(1.0, max(0.05, int(vals["drop_pct"]) / 100.0))
         if "thr_c" in vals:
             t["threshold_c"] = int(vals["thr_c"])
 
@@ -578,11 +653,13 @@ class DebugView:
 
     def __init__(self, cfg, window="vision-debug", trackbars=True,
                  interval_ms=100.0, scale=1.0, log_dir="logs",
-                 trace=False, focus_task=None, font_px=18.0):
+                 trace=False, focus_task=None, font_px=18.0,
+                 headless=False):
         self.cfg = cfg
         self.window = window
         self.params_window = window + "-params"
         self.trackbars = bool(trackbars)
+        self.headless = bool(headless)
         self.interval = max(1.0, float(interval_ms)) / 1000.0
         self.scale = max(0.2, float(scale))
         self.log_dir = log_dir
@@ -603,7 +680,14 @@ class DebugView:
         self._canvas = None
         self._snaps = 0
         self._tb = []
-        self._init_windows()
+        # 每刷一帧把取到的数据交给它（网页调试流用）。None = 没有东西要看这一份
+        self._sink = None
+        if self.headless:
+            # 只要数据、不要窗口（例如只开网页调试流）：连窗口都不建。
+            # 建窗口会碰 HighGUI，无显示器的机器上会抛错，有显示器时又白开一个窗。
+            self.available = False
+        else:
+            self._init_windows()
 
     # ---------- 字号 ----------
 
@@ -643,6 +727,17 @@ class DebugView:
 
     # ---------- 刷新 ----------
 
+    def attach_sink(self, sink):
+        """登记一个「每帧数据」的接收方：``sink(data, fps, fsm, now)``。
+
+        它拿到的 ``PreviewData`` 与窗口画的是同一份，所以网页与窗口永远一致。
+        ``cv2.imshow`` 与 ``waitKey`` 在没有显示器的机器上会失败，而网页恰恰是
+        给那种机器用的——所以有接收方时，即使窗口建不起来也照常取数。
+        """
+        self._sink = sink
+        if self._sink is not None:
+            self.available = True
+
     def due(self, now):
         """距上次刷新是否已到间隔；到了就记下这一刻。
 
@@ -657,7 +752,7 @@ class DebugView:
 
     def update(self, source, fsm=None, now=0.0):
         """刷一帧。返回 False 表示用户要求退出主循环。"""
-        if not self.available:
+        if not self.available and self._sink is None:
             return True
 
         if self.paused:
@@ -674,9 +769,21 @@ class DebugView:
                 else data_from_scene(source, self.cfg, fsm, self._fps,
                                      self.trace, self.focus_task))
 
+        # 没有画面也要交出去一份：网页据此写明「相机没给画面」，而不是一直停在
+        # 最后一张图上让人以为画面还在更新
+        sink = self._sink
         if data is None:
-            canvas = _blank_canvas((640, 480))
-            _text(canvas, "no frame from camera", (12, 40), RED, 0.7)
+            data = PreviewData(canvas=_blank_canvas((640, 480)),
+                               note="no frame from camera")
+        if sink is not None:
+            sink(data, self._fps, fsm, now)
+        if not self.available:
+            # 没有显示器（窗口建不起来）：数据已经交给网页了，下面画不了也不用画
+            return True
+
+        if data.note is not None:
+            canvas = data.canvas.copy()
+            _text(canvas, data.note, (12, 40), RED, 0.7)
         else:
             canvas = data.canvas.copy()   # 必须复制：画到原帧上会污染下一次检测
             # 字号按屏幕上的字高算；面板与标签用同一个倍数，否则避让矩形会错位。
@@ -701,6 +808,7 @@ class DebugView:
         try:
             cv2.imshow(self.window, canvas)
         except cv2.error as exc:
+            # 窗口没了就不再显示；若有网页在看，取数照常进行
             self.available = False
             print("[警告] 调试窗口已失效（%s），关闭实时叠加图。" % exc)
 

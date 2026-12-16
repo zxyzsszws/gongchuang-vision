@@ -68,15 +68,22 @@ class MultiCamera:
 
     def __init__(self, main, qr=None):
         self._main, self._qr = main, qr
+        # 最近一次 qr_read 是不是回落到主摄：调试叠加图靠它如实写明画面来自哪一路
+        self.qr_from_main = True
 
     def read(self):
         return self._main.read()
 
     def qr_read(self):
         if self._qr is None:
+            self.qr_from_main = True
             return self._main.read()
         ok, frame = self._qr.read()
-        return (ok, frame) if ok and frame is not None else self._main.read()
+        if ok and frame is not None:
+            self.qr_from_main = False
+            return ok, frame
+        self.qr_from_main = True
+        return self._main.read()
 
     def release(self):
         self._main.release()

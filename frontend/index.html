@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gongchuang-vision 调试</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>gongchuang-vision 调试</h1>
+    <form id="connect">
+      <label for="host">视觉地址</label>
+      <input id="host" type="text" spellcheck="false" autocomplete="off"
+             placeholder="192.168.1.20:8765" size="22">
+      <button type="submit">连接</button>
+      <button type="button" id="stop">断开</button>
+    </form>
+    <span id="state" class="state idle">未连接</span>
+  </header>
+
+  <main>
+    <section class="view">
+      <div class="stage">
+        <canvas id="scene"></canvas>
+        <div id="hud" class="hud"></div>
+      </div>
+      <div class="toolbar">
+        <label><input type="checkbox" id="show-mark" checked> 标记</label>
+        <label><input type="checkbox" id="show-hud" checked> 面板</label>
+        <label>缩放
+          <select id="zoom">
+            <option value="fit">适应窗口</option>
+            <option value="1">100%</option>
+            <option value="0.5">50%</option>
+            <option value="2">200%</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <aside>
+      <section>
+        <h2>任务状态</h2>
+        <table id="status"><tbody></tbody></table>
+      </section>
+
+      <section>
+        <h2>转盘三个区域</h2>
+        <table id="regions"><tbody></tbody></table>
+      </section>
+
+      <section>
+        <h2>三圆位姿 <small>最近一次解算</small></h2>
+        <div id="pose" class="box">还没有解算过</div>
+      </section>
+
+      <section>
+        <h2>圆靶与色块</h2>
+        <div id="targets" class="box"></div>
+      </section>
+
+      <section class="grow">
+        <h2>事件 <small id="event-count"></small></h2>
+        <div id="events" class="log"></div>
+      </section>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
