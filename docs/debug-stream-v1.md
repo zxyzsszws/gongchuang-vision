@@ -1,4 +1,4 @@
-# 网页调试流 vision-debug-stream/v1
+﻿# 网页调试流 vision-debug-stream/v1
 
 视觉进程把运行时的画面与调试信息推到一个端口上，任何按本文件实现的网页都能显示。
 前端（`frontend/`）**只依赖本文件**，不引用项目的任何代码、配置或路径；本文件改了，
@@ -131,7 +131,7 @@ WebSocket 上有两种帧：
 | `scale` | object | 标定出来的两个尺度，见下两行 |
 | `scale.mm_per_px` | number 或 null | 每个像素多少毫米；没有标定就是 `null` |
 | `scale.focal_px` | number 或 null | 焦距换算到像素；没有标定就是 `null` |
-| `hud` | [string] | 面板文字，全是 ASCII，与 OpenCV 调试窗口左上角的内容相同 |
+| `hud` | [string] | 面板文字，全是 ASCII，网页左上角浮层原样显示 |
 | `targets` | [对象] | 检出的同心圆靶，按外圈半径从大到小 |
 | `targets[].center` | `[x, y]` | 圆心 |
 | `targets[].radius_px` | number | 最外一圈的半径 |
@@ -220,7 +220,7 @@ WebSocket 上有两种帧：
 {"type": "config", "config": {}}
 ```
 
-`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`target`、`turntable`、`color`、`circle`、`timing`、`camera`、`debug_view` 等），值就是那一段的内容。滑条拖动改变了参数时会再发一条。
+`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`target`、`turntable`、`color`、`circle`、`timing`、`camera`、`debug_view` 等），值就是那一段的内容。参数在运行中改变时会再发一条（本版本没有改参数的入口，连上时收到的那份就是全部）。
 
 ## 5. 二进制帧
 

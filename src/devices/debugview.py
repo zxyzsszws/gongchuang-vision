@@ -1,4 +1,4 @@
-"""运行时调试叠加图：把识别结果画回相机画面，边跑边调参。
+"""运行时调试数据：把识别结果画成叠加图、算面板文字，并组成 ``PreviewData``。
 
 ## 为什么要单独一层
 
@@ -8,14 +8,18 @@
 
 ## 它不改任何行为
 
-- 只在 ``debug_view.enabled`` 打开时装配，默认关闭：Jetson 常常没有显示器，
-  开着只会多付一份代价（这里虽然做了降级，但没必要每次都试）。
+- 只在给了 ``--port``（或 ``debug_view.port``）时装配，默认关闭。
 - 检出直接复用 ``VisionPerceive`` 的缓存，同一帧只算一次；叠加图不会让主流程
   多算一遍。
 - 画在**帧的副本**上。绝不能直接画 ``perceive._frame``：那是检测的输入，画上去
   的绿圈下一帧会被当成真的同心圆检出，参数就永远调不对了。
-- 滑条改的是 ``cfg`` 里 ``target`` / ``color`` 那两个 dict，而 ``VisionPerceive``
-  持有的是同一份引用，所以拖完立刻生效，不用重启、也不落盘。
+
+## 怎么送到人眼前
+
+不弹 OpenCV 窗口（``DebugView`` 只按间隔产出一帧 ``PreviewData``）：结果交给
+``sink``，由 ``WebStream`` 推到 ``--port`` 端口的网页（见
+``docs/debug-stream-v1.md``）。画图函数 ``draw`` / ``hud_lines`` 只计算该画什么、
+面板写什么，网页按这些数据自己画。
 
 ## 只画当前在调的那一条任务
 
@@ -30,13 +34,6 @@ OpenCV 的 Hershey 字体只有 ASCII 字形，``putText`` 画中文会变成一
 PIL 配中文字体又要在 Jetson 上依赖系统字体，现场容易因为缺字体变成方框。所以
 叠加图上只用短英文标签（``MAIN`` / ``R1`` / ``r=`` / ``n=``），中文说明写在
 README。
-
-## 字为什么不能写死
-
-字号原先固定 0.42，在 640×480 的合成画面上刚好，拿到 1600×1300 的相机画面上就
-小到看不清。现在按「屏幕上的字高」算：``debug_view.font_px`` 是最终显示出来的
-字高（像素），与画面分辨率、``debug_view.scale`` 都无关；面板那一行太宽时再自动
-缩小，保证不超出画面。
 
 ## sim 模式也能看
 
@@ -319,7 +316,7 @@ def draw_pose_trace(img, pose, avoid=None, font_scale=1.0):
     """把三圆位姿的**过程**画上去：留下的圆、舍去的圆、circle sys 的 O/X/Y、body 原点。
 
     只在 ``--trace`` 打开时调用。它画的是 ``circle_pose`` 已经判完的东西，
-    不重新判定一遍——所以窗口里看到的绿圈红圈就是主流程判的那一份。
+    不重新判定一遍——所以网页上看到的绿圈红圈就是主流程判的那一份。
 
     标签只用 ASCII：OpenCV 的 Hershey 字体画不了中文。
     """
@@ -437,8 +434,7 @@ def hud_lines(cfg, data: PreviewData, fsm=None, fps=0.0):
         t.get("min_drop", "-"), t.get("threshold_c", "-")))
 
     c = cfg.get("color") or {}
-    lines.append("color min_area=%s   [q]uit [p]ause [s]napshot" % (
-        c.get("min_area", "-")))
+    lines.append("color min_area=%s" % c.get("min_area", "-"))
     return lines
 
 
@@ -541,8 +537,8 @@ def data_from_perceive(perceive, cfg, fsm=None, fps=0.0, show_pose=False,
 def _scene_call(scene, name, *args):
     """调 SimScene 的 ring/turntable，优先要「无抖动」的那份观测。
 
-    调试叠加图只是为了看画面，不该消耗合成场景的随机序列——否则开着窗口跑出来
-    的 d 与关着窗口跑出来的 d 会不一样，sim 的「完全可复现」就没了。
+    调试叠加数据只是为了看画面，不该消耗合成场景的随机序列——否则开着
+    调试流跑出来的 d 与关掉时不同，sim 的「完全可复现」就没了。
     """
     fn = getattr(scene, name)
     try:
@@ -592,158 +588,38 @@ def data_from_scene(scene, cfg, fsm=None, fps=0.0, show_pose=False,
     return data
 
 
-# ---------- 滑条 ----------
-
-
-def _trackbar_specs(cfg):
-    """(名字, 上限, 初值)。OpenCV 的滑条下限恒为 0，所以只给上限。"""
-    t = cfg.get("target") or {}
-    c = cfg.get("color") or {}
-    sr = t.get("search_radius") or [10, 120]
-    lo, hi = int(sr[0]), int(sr[1])
-    return [
-        ("r_lo", 300, max(0, min(300, lo))),
-        ("r_hi", 300, max(0, min(300, hi))),
-        ("rings", 8, max(0, min(8, int(t.get("min_rings", 3))))),
-        ("dark_pct", 100, max(0, min(100, int(round(
-            float(t.get("min_dark", 0.70)) * 100))))),
-        ("drop_pct", 100, max(0, min(100, int(round(
-            float(t.get("min_drop", 0.30)) * 100))))),
-        ("thr_c", 60, max(0, min(60, int(t.get("threshold_c", 10))))),
-        ("min_area", 5000, max(0, min(5000, int(c.get("min_area", 800))))),
-    ]
-
-
-def apply_params(cfg, vals):
-    """把滑条读数写回 ``cfg`` 的 ``target`` / ``color``（原地修改）。
-
-    只改**已经存在**的 dict：``VisionPerceive`` 持有的是它们的引用，换一个新
-    dict 写进去对正在跑的检测没有任何影响，只会让人以为「调了却没变」。
-    """
-    t = cfg.get("target")
-    if isinstance(t, dict):
-        lo, hi = int(vals.get("r_lo", 0)), int(vals.get("r_hi", 0))
-        if 0 < hi and lo < hi:
-            # 上限小于下限时保持原值：拖过头不该让检出直接停摆
-            t["search_radius"] = [lo, hi]
-        if "rings" in vals:
-            t["min_rings"] = max(1, int(vals["rings"]))
-        if "dark_pct" in vals:
-            t["min_dark"] = min(1.0, max(0.05, int(vals["dark_pct"]) / 100.0))
-        if "drop_pct" in vals:
-            t["min_drop"] = min(1.0, max(0.05, int(vals["drop_pct"]) / 100.0))
-        if "thr_c" in vals:
-            t["threshold_c"] = int(vals["thr_c"])
-
-    c = cfg.get("color")
-    if isinstance(c, dict) and "min_area" in vals:
-        c["min_area"] = max(1, int(vals["min_area"]))
-    return cfg
-
-
-# ---------- 窗口 ----------
-
-
 class DebugView:
-    """窗口 + 按键 + 滑条。没有显示器时自动降级为「什么都不做」。
+    """定时产出一帧 ``PreviewData`` 交给 ``sink``（网页调试流）。不开任何窗口。
 
-    外部契约只有两个：``due(now)`` 问「该刷了吗」，``update(...)`` 刷一帧并
-    返回「主循环是否继续」（用户按 q 时返回 False）。
+    外部契约只有两个：``due(now)`` 问「该刷了吗」，``update(...)`` 刷一帧。
     """
 
-    def __init__(self, cfg, window="vision-debug", trackbars=True,
-                 interval_ms=100.0, scale=1.0, log_dir="logs",
-                 trace=False, focus_task=None, font_px=18.0,
-                 headless=False):
+    def __init__(self, cfg, interval_ms=100.0, trace=False, focus_task=None,
+                 headless=True):
         self.cfg = cfg
-        self.window = window
-        self.params_window = window + "-params"
-        self.trackbars = bool(trackbars)
-        self.headless = bool(headless)
         self.interval = max(1.0, float(interval_ms)) / 1000.0
-        self.scale = max(0.2, float(scale))
-        self.log_dir = log_dir
-        # --trace：把三圆位姿的取舍过程与 circle sys 画出来
+        # --trace：把三圆位姿的取舍过程与 circle sys 交给上位机画
         self.trace = bool(trace)
         # 只画这一条任务相关的东西（任务码）；None = 三条都画
         self.focus_task = focus_task
-        # 最终显示在屏幕上的字高（像素），与画面分辨率、显示缩放都无关
-        self.font_px = max(8.0, float(font_px))
-
         self.available = True
-        self.quit_requested = False
-        self.paused = False
-
         self._last = None
         self._prev_t = None
         self._fps = 0.0
-        self._canvas = None
-        self._snaps = 0
-        self._tb = []
         # 每刷一帧把取到的数据交给它（网页调试流用）。None = 没有东西要看这一份
         self._sink = None
-        if self.headless:
-            # 只要数据、不要窗口（例如只开网页调试流）：连窗口都不建。
-            # 建窗口会碰 HighGUI，无显示器的机器上会抛错，有显示器时又白开一个窗。
-            self.available = False
-        else:
-            self._init_windows()
-
-    # ---------- 字号 ----------
-
-    def font_scale(self, canvas, lines=()):
-        """按「屏幕上的字高」算出画在原始画面上的字号倍数。
-
-        画面最后会按 ``self.scale`` 缩放再显示，所以这里先除掉它：不管分辨率是
-        640×480 还是 1600×1300、显示缩放是 1.0 还是 0.5，字在屏幕上都是
-        ``font_px`` 那么高。面板那一行太宽时再自动缩小，保证不超出画面。
-        """
-        unit = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][1]
-        want = self.font_px / max(1.0, float(unit)) / self.scale
-        fit = want
-        if lines:
-            widest = max(cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][0]
-                         for s in lines)
-            if widest > 0:
-                fit = (canvas.shape[1] - 24.0) / widest
-        return max(MIN_FONT_SCALE, min(want, fit))
-
-    # ---------- 窗口初始化 ----------
-
-    def _init_windows(self):
-        try:
-            cv2.namedWindow(self.window, cv2.WINDOW_NORMAL)
-            if self.trackbars:
-                cv2.namedWindow(self.params_window, cv2.WINDOW_NORMAL)
-                self._tb = _trackbar_specs(self.cfg)
-                for name, hi, val in self._tb:
-                    cv2.createTrackbar(name, self.params_window, val, hi,
-                                       lambda _v: None)
-        except cv2.error as exc:
-            self.available = False
-            self._tb = []
-            print("[警告] 无法创建调试窗口（%s）。已关闭实时叠加图；"
-                  "无显示器的机器请把 debug_view.enabled 设为 false。" % exc)
 
     # ---------- 刷新 ----------
 
     def attach_sink(self, sink):
-        """登记一个「每帧数据」的接收方：``sink(data, fps, fsm, now)``。
-
-        它拿到的 ``PreviewData`` 与窗口画的是同一份，所以网页与窗口永远一致。
-        ``cv2.imshow`` 与 ``waitKey`` 在没有显示器的机器上会失败，而网页恰恰是
-        给那种机器用的——所以有接收方时，即使窗口建不起来也照常取数。
-        """
+        """登记一个「每帧数据」的接收方：``sink(data, fps, fsm, now)``。"""
         self._sink = sink
-        if self._sink is not None:
-            self.available = True
 
     def due(self, now):
         """距上次刷新是否已到间隔；到了就记下这一刻。
 
-        计时在这里推进而不是在 ``update`` 里：万一某次刷新失败（窗口被关掉、
-        画面还没就绪），主循环也不会每圈都重试一遍——那种忙等会把 CPU 吃满，
-        而且看不出是哪里出了问题。
+        计时在这里推进而不是在 ``update`` 里：万一某次刷新失败（画面还没就绪），
+        主循环也不会每圈都重试一遍——那种忙等会把 CPU 吃满。
         """
         if self._last is not None and now - self._last < self.interval - 1e-9:
             return False
@@ -751,12 +627,9 @@ class DebugView:
         return True
 
     def update(self, source, fsm=None, now=0.0):
-        """刷一帧。返回 False 表示用户要求退出主循环。"""
-        if not self.available and self._sink is None:
+        """刷一帧。没有 sink 就什么都不做。"""
+        if self._sink is None:
             return True
-
-        if self.paused:
-            return self._poll_keys()
 
         if self._prev_t is not None and now > self._prev_t:
             inst = 1.0 / (now - self._prev_t)
@@ -771,90 +644,12 @@ class DebugView:
 
         # 没有画面也要交出去一份：网页据此写明「相机没给画面」，而不是一直停在
         # 最后一张图上让人以为画面还在更新
-        sink = self._sink
         if data is None:
             data = PreviewData(canvas=_blank_canvas((640, 480)),
                                note="no frame from camera")
-        if sink is not None:
-            sink(data, self._fps, fsm, now)
-        if not self.available:
-            # 没有显示器（窗口建不起来）：数据已经交给网页了，下面画不了也不用画
-            return True
-
-        if data.note is not None:
-            canvas = data.canvas.copy()
-            _text(canvas, data.note, (12, 40), RED, 0.7)
-        else:
-            canvas = data.canvas.copy()   # 必须复制：画到原帧上会污染下一次检测
-            # 字号按屏幕上的字高算；面板与标签用同一个倍数，否则避让矩形会错位。
-            # draw() 里的标签是按 BASE_FONT 写的，所以这里换算成「相对旧字号的倍数」，
-            # 标签与面板文字最终一样高。
-            fs = self.font_scale(canvas, data.hud)
-            # 先算出面板占哪块，再画标记：面板最后画、压在最上层，标签要避开它
-            avoid = hud_rect(canvas, data.hud, fs)
-            draw(canvas, data, avoid=avoid, font_scale=fs / BASE_FONT)
-            draw_hud(canvas, data.hud, fs)
-
-        if self.scale != 1.0:
-            canvas = cv2.resize(
-                canvas, None, fx=self.scale, fy=self.scale,
-                interpolation=cv2.INTER_NEAREST)
-        self._canvas = canvas
-        self._imshow(canvas)
-        self._apply_trackbars()
-        return self._poll_keys()
-
-    def _imshow(self, canvas):
-        try:
-            cv2.imshow(self.window, canvas)
-        except cv2.error as exc:
-            # 窗口没了就不再显示；若有网页在看，取数照常进行
-            self.available = False
-            print("[警告] 调试窗口已失效（%s），关闭实时叠加图。" % exc)
-
-    def _apply_trackbars(self):
-        if not self.trackbars or not self._tb:
-            return
-        try:
-            vals = {name: cv2.getTrackbarPos(name, self.params_window)
-                    for name, _hi, _val in self._tb}
-        except cv2.error:
-            return
-        apply_params(self.cfg, vals)
-
-    def _poll_keys(self):
-        try:
-            key = cv2.waitKey(1) & 0xFF
-        except cv2.error:
-            self.available = False
-            return True
-        if key in (27, ord("q")):
-            self.quit_requested = True
-        elif key == ord("p"):
-            self.paused = not self.paused
-            print("[debug] %s" % ("paused" if self.paused else "resumed"))
-        elif key == ord("s") and self._canvas is not None:
-            self._snapshot()
-        return not self.quit_requested
-
-    def _snapshot(self):
-        try:
-            os.makedirs(self.log_dir, exist_ok=True)
-        except OSError:
-            pass
-        name = "%s_%03d.png" % (time.strftime("debug_%Y%m%d_%H%M%S"), self._snaps)
-        path = os.path.join(self.log_dir, name)
-        self._snaps += 1
-        try:
-            ok = cv2.imwrite(path, self._canvas)
-        except cv2.error:
-            ok = False
-        print("[debug] snapshot %s %s" % ("->" if ok else "FAILED", path))
+        self._sink(data, self._fps, fsm, now)
+        return True
 
     def close(self):
-        try:
-            cv2.destroyWindow(self.window)
-            if self.trackbars:
-                cv2.destroyWindow(self.params_window)
-        except cv2.error:
-            pass
+        """收尾：没有窗口要关，保留方法供调用方统一收尾。"""
+

@@ -1,6 +1,6 @@
 mode: sim
 camera:
-  main_index: "meta/color detect1.mp4"          # 主摄（主圆识别、转盘颜色）
+  main_index: "meta/circle location1.mp4"          # 主摄（主圆识别、转盘颜色）
   qr_index: 0            # 扫码相机（花雀广角）；与 main_index 相同则复用主摄
   qr_model_dir: ""       # WeChatQRCode 4 个模型所在目录；留空=OpenCV 内建缺省（辨识率低）
   width: 1600
@@ -94,8 +94,8 @@ target:
 #                    （X 画面左、Y 画面下、Z 朝上）。body 原点在地面上，所以相机离地
 #                    高度 H = 请求里的 h + diff_z
 circle:
-  r_mm: 60.0
-  spacing_mm: 200.0
+  r_mm: 47.5
+  spacing_mm: 150.0
   radius_tol: 0.15
   spacing_tol: 0.10
   collinear_tol_px: 6.0
@@ -177,29 +177,17 @@ log_dir: logs
 replay_path: tests/fixtures/imgs
 sim_images: tests/fixtures/imgs
 
-# 实时调试叠加图（默认关闭；命令行 --debug / --no-debug 可临时覆盖）
-#   enabled:   打开后弹出一个窗口，把相机画面与识别结果画在一起，并附参数面板
-#   interval_ms: 叠加图刷新间隔。太低会拖慢主循环，太高看不清转盘在动
-#   trackbars: 是否另开一个滑条窗口，拖动即可改 target / color 参数（不落盘）
-#   scale:     显示缩放。Jetson 屏幕小时设 0.5 更省地方
-#   font_px:   文字最终显示在屏幕上的高度（像素），与画面分辨率、scale 都无关。
-#              1600×1300 的画面配 0.42 的固定字号根本看不清，所以改成按屏幕字高算；
-#              面板那一行太宽时会自动缩小，不会超出画面
-# 注意：叠加图画在帧的副本上，不影响识别；但调参结果只在本次运行有效，
-#       调好之后要把数值抄回本文件，否则下次启动又回到旧值。
-#   port:      网页调试流。填了端口号就把它开在这个端口上（命令行 --port 优先），
+# 网页调试流（只读，不弹 OpenCV 窗口，见 docs/debug-stream-v1.md）
+#   port:      填了端口号就把它开在这个端口上（命令行 --port 优先），
 #              浏览器打开 frontend/index.html 并填 host:port 就能看到画面与调试信息。
-#              它不需要显示器，所以目标机上也能用；格式见 docs/debug-stream-v1.md
+#              缺省 null = 不开；不需要显示器，目标机上也能用
 #   host:      监听哪个网卡。缺省 0.0.0.0 = 所有网卡（同一局域网的电脑都能看）；
 #              只想本机看就填 127.0.0.1
+#   interval_ms: 推给网页的刷新间隔。太低会拖慢主循环，太高看不清转盘在动
 #   jpeg_quality / max_width: 推给网页的图片压缩质量（0~100）与最长边上限（像素）。
 #              画面大、网络慢时调小它们
 debug_view:
-  enabled: false
   interval_ms: 100
-  trackbars: true
-  scale: 1.0
-  font_px: 18
   port: null
   host: "0.0.0.0"
   jpeg_quality: 80

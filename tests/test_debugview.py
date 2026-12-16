@@ -1,9 +1,10 @@
-"""调试叠加图：画图、面板文字、滑条参数写回，以及「不改动识别结果」这条底线。
+"""调试叠加图：画图、面板文字，以及「不改动识别结果」这条底线。
 
-这一层最容易犯的两个错都不会抛异常，只会让参数越调越偏，所以用断言锁住：
+这一层最容易犯的错不会抛异常，只会让参数越调越偏，所以用断言锁住：
+画到**原帧**上，绿圈会留在下一帧的输入里，被当成真的同心圆检出。
 
-- 画到**原帧**上：绿圈会留在下一帧的输入里，被当成真的同心圆检出；
-- 滑条写进一个**新 dict**：``VisionPerceive`` 持有的是旧引用，看着调了其实没变。
+现在不弹 OpenCV 窗口了：画面和数据交给 ``--port`` 的网页调试流；这里只验
+「该画什么、面板写什么、取数不改变主流程」。
 """
 import numpy as np
 import pytest
@@ -12,28 +13,11 @@ import yaml
 from src.algorithms.ring_detect import TargetObs
 from src.algorithms.types import Blob, RegionReading, RegionSpec
 from src.devices import debugview as dv
-from src.devices.debugview import (DebugView, PreviewData, apply_params,
+from src.devices.debugview import (DebugView, PreviewData,
                                    data_from_perceive, data_from_scene, draw,
                                    draw_pose_trace, hud_lines)
 from src.devices.sim_scene import SimScene
 from tests.conftest import repo_path
-
-
-@pytest.fixture(autouse=True)
-def _close_opencv_windows():
-    """每个用例结束把 HighGUI 窗口关掉。
-
-    OpenCV 的 Win32UI 窗口属于创建它的线程：主线程建过 ``vision-debug`` 而不关，
-    别的线程再建同名窗口就会在 C 调用里一直等下去。测试不清理窗口会连累后面的
-    用例（真的跑程序时窗口只在主循环那一线程里建，不会遇到这种情况）。
-    """
-    yield
-    import cv2
-
-    try:
-        cv2.destroyAllWindows()
-    except cv2.error:
-        pass
 
 
 def _cfg():
@@ -158,26 +142,17 @@ def test_draw_does_not_mutate_the_source_canvas():
     assert np.array_equal(src, keep), "画图不得回写原帧"
 
 
-def test_debug_view_draws_on_a_copy_of_the_frame(monkeypatch):
+def test_debug_view_draws_on_a_copy_of_the_frame():
     """走 DebugView 的真实路径：相机帧本身必须保持原样。"""
-    import cv2
-
-    seen = {}
-
-    def _fake_imshow(_win, canvas):
-        seen["canvas"] = canvas
-
-    monkeypatch.setattr(cv2, "imshow", _fake_imshow)
-    monkeypatch.setattr(cv2, "waitKey", lambda _t: 255)
-
     scene = SimScene(circle_origin_mm=(120.0, 80.0))
     # 用 preview=True 取基准：默认的 targets() 会消耗抖动，前后两次自然不同
     before = scene.targets(preview=True)
-    view = DebugView(_cfg(), trackbars=False)
-    view.available = True
+    got = []
+    view = DebugView(_cfg())
+    view.attach_sink(lambda data, *a: got.append(data))
     view.update(scene, None, 0.0)
 
-    assert "canvas" in seen, "应该真的把画面交给 imshow"
+    assert len(got) == 1, "取到的 PreviewData 应当交给 sink"
     after = scene.targets(preview=True)
     assert [o.center for o in before] == [o.center for o in after], \
         "看画面不能改变场景的观测"
@@ -220,49 +195,6 @@ def test_hud_shows_target_and_color_params():
     joined = "\n".join(lines)
     assert "target r=[" in joined
     assert "color min_area=" in joined
-
-
-# ---------- 滑条参数 ----------
-
-
-def test_apply_params_writes_into_the_same_dict():
-    """必须原地改：VisionPerceive 持有的是这个 dict 的引用。"""
-    cfg = _cfg()
-    target = cfg["target"]
-    color = cfg["color"]
-    apply_params(cfg, {"r_lo": 20, "r_hi": 90, "rings": 4,
-                       "dark_pct": 65, "drop_pct": 90, "thr_c": 15,
-                       "min_area": 1200})
-    assert cfg["target"] is target and cfg["color"] is color
-    assert target["search_radius"] == [20, 90]
-    assert target["min_rings"] == 4
-    assert target["min_dark"] == pytest.approx(0.65)
-    assert target["min_drop"] == pytest.approx(0.90)
-    assert target["threshold_c"] == 15
-    assert color["min_area"] == 1200
-
-
-def test_apply_params_ignores_inverted_radius_range():
-    """上限拖到下限以下时保持原值：否则检出直接停摆，人还以为参数生效了。"""
-    cfg = _cfg()
-    before = list(cfg["target"]["search_radius"])
-    apply_params(cfg, {"r_lo": 100, "r_hi": 10})
-    assert cfg["target"]["search_radius"] == before
-
-
-def test_trackbars_are_created_inside_their_ranges():
-    cfg = _cfg()
-    for name, hi, val in dv._trackbar_specs(cfg):
-        assert 0 <= val <= hi, f"滑条 {name} 初值 {val} 超出上限 {hi}"
-
-
-def test_trackbar_values_round_trip_to_config():
-    """滑条初值必须能从配置里原样读回：否则一开窗口参数就被改掉了。"""
-    cfg = _cfg()
-    vals = {name: val for name, _hi, val in dv._trackbar_specs(cfg)}
-    apply_params(cfg, vals)
-    assert cfg["target"]["search_radius"] == [10, 120]
-    assert cfg["target"]["min_rings"] == 3
 
 
 # ---------- 从 sim 场景取数 ----------
@@ -418,68 +350,48 @@ def test_perceive_preview_reports_no_scale_without_calib():
     assert data.readings, "任务 2 不依赖外参，区域读数照样要有"
 
 
-# ---------- 窗口降级 ----------
+# ---------- 不碰 HighGUI ----------
 
 
-def test_debug_view_degrades_without_a_display(monkeypatch):
-    """Jetson 上常常没有显示器：建窗口失败必须降级，不能让主循环崩掉。"""
-    import cv2
+def test_debug_view_never_touches_highgui(monkeypatch):
+    """不再弹 OpenCV 窗口：namedWindow / imshow / waitKey / 滑条一个都不该调。
 
-    def _boom(*_a, **_kw):
-        raise cv2.error("no display")
-
-    monkeypatch.setattr(cv2, "namedWindow", _boom)
-    view = DebugView(_cfg())
-    assert view.available is False
-    assert view.update(SimScene(), None, 0.0) is True   # 主循环继续
-
-
-def test_debug_view_throttles_by_interval():
-    view = DebugView(_cfg(), interval_ms=100)
-    view.available = True
-    assert view.due(0.0) is True
-    assert view.due(0.05) is False
-    assert view.due(0.10) is True
-
-
-def test_headless_debug_view_never_touches_highgui(monkeypatch):
-    """只要网页不要窗口（headless=True）时，连 namedWindow 都不该调。
-
-    以前是先建窗口再置 available=False：无显示器时白抛一次错，有显示器时又
-    白开一个窗，而且窗口被别的线程建过再在另一线程建会卡死在 HighGUI 里。
+    HighGUI 窗口属于创建它的线程，跨线程用同名窗口会死锁；现在只把
+    ``PreviewData`` 交给 sink（网页调试流），在没有显示器的机器上也一样。
     """
     import cv2
 
     calls = []
 
-    def _boom(*a, **k):
-        calls.append(a)
-        raise cv2.error("no display")
+    def _boom(name):
+        def _f(*a, **k):
+            calls.append(name)
+            raise AssertionError("不该调用 cv2.%s" % name)
+        return _f
 
-    monkeypatch.setattr(cv2, "namedWindow", _boom)
-    view = DebugView(_cfg(), headless=True)
-    assert view.available is False
-    assert calls == [], "headless 不该碰 HighGUI"
+    for name in ("namedWindow", "imshow", "waitKey", "createTrackbar",
+                 "getTrackbarPos", "destroyWindow"):
+        monkeypatch.setattr(cv2, name, _boom(name))
+
+    view = DebugView(_cfg())
     got = []
     view.attach_sink(lambda data, *a: got.append(data))
-    # 没有窗口也能取数并把数据交给 sink
+    assert view.due(0.0) is True
     assert view.update(SimScene(), None, 0.0) is True
     assert len(got) == 1 and got[0].canvas is not None
+    assert calls == [], "DebugView 不该碰 HighGUI：%r" % (calls,)
 
 
-def test_debug_enabled_flag_defaults_to_off():
-    from src.main import _debug_enabled
-
-    assert _debug_enabled({}) is False
-    assert _debug_enabled({"debug_view": {"enabled": False}}) is False
-    assert _debug_enabled({"debug_view": {"enabled": True}}) is True
-    assert _debug_enabled({"debug_view": True}) is True
+def test_debug_view_throttles_by_interval():
+    view = DebugView(_cfg(), interval_ms=100)
+    assert view.due(0.0) is True
+    assert view.due(0.05) is False
+    assert view.due(0.10) is True
 
 
-def test_shipped_config_keeps_debug_view_off():
-    """默认必须关：Jetson 上多一个窗口只会白付代价。"""
-    cfg = _cfg()
-    assert cfg["debug_view"]["enabled"] is False
+def test_debug_view_without_sink_does_nothing():
+    view = DebugView(_cfg())
+    assert view.update(SimScene(), None, 0.0) is True
 
 
 # ---------- 三圆位姿的过程（--trace） ----------
@@ -651,8 +563,8 @@ def test_debug_view_passes_focus_to_the_data_source(monkeypatch):
         return None
 
     monkeypatch.setattr(dv, "data_from_scene", _fake)
-    view = DebugView(_cfg(), trackbars=False, focus_task=TASK_TURNTABLE)
-    view.available = True
+    view = DebugView(_cfg(), focus_task=TASK_TURNTABLE)
+    view.attach_sink(lambda *a: None)
     view.update(SimScene(), None, 0.0)
     assert seen["focus"] == TASK_TURNTABLE
 
@@ -931,46 +843,6 @@ def test_other_tasks_carry_no_qr_boxes(monkeypatch):
     per = VisionPerceive(_Cam([main]), _cfg())
     data = data_from_perceive(per, _cfg(), focus=TASK_TURNTABLE)
     assert data.qr_boxes == () and calls["n"] == 0
-
-
-# ---------- 字号 ----------
-
-
-def test_font_scale_makes_text_readable_on_a_camera_sized_frame():
-    """1600×1300 的画面上，字号必须明显大于原先写死的 0.42。
-
-    写死 0.42 在 640×480 的合成画面上刚好，拿到相机画面上字高只有十来个像素，
-    现场根本看不清。
-    """
-    import cv2
-
-    view = DebugView(_cfg(), trackbars=False)
-    canvas = np.zeros((1300, 1600, 3), np.uint8)
-    lines = hud_lines(_cfg(), _data(frame_size=(1600, 1300)))
-    fs = view.font_scale(canvas, lines)
-
-    assert fs > 0.42 * 1.5, f"字号 {fs:.2f} 与写死的 0.42 差不多大"
-    h = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, fs, 1)[0][1]
-    assert abs(h - view.font_px) <= 3, "屏幕上的字高应当就是 font_px"
-
-
-def test_font_scale_compensates_the_display_scale():
-    """显示缩放 0.5 时字要画大一倍，缩放之后在屏幕上才一样高。"""
-    canvas = np.zeros((1300, 1600, 3), np.uint8)
-    full = DebugView(_cfg(), trackbars=False, scale=1.0)
-    half = DebugView(_cfg(), trackbars=False, scale=0.5)
-    assert half.font_scale(canvas) == pytest.approx(full.font_scale(canvas) * 2.0)
-
-
-def test_font_scale_keeps_the_longest_line_inside_the_frame():
-    import cv2
-
-    view = DebugView(_cfg(), trackbars=False)
-    canvas = np.zeros((480, 640, 3), np.uint8)
-    lines = ["x" * 200]
-    fs = view.font_scale(canvas, lines)
-    w = cv2.getTextSize(lines[0], cv2.FONT_HERSHEY_SIMPLEX, fs, 1)[0][0]
-    assert w <= canvas.shape[1] - 20, "面板文字被挤出了画面"
 
 
 def test_bigger_font_scale_paints_more_pixels():

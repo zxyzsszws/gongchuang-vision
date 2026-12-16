@@ -8,11 +8,10 @@ V2.2.0 的视觉只做三件事，全部**按需应答**，所以装配很轻：
   任务 2（转盘三区域颜色）整条路都在像素域，不需要相机外参；任务 3（三圆位姿）
   靠外参里的 ``focal_px`` 预测圆的像素半径并校验尺度，缺了认不出那三个圆，
   一律回「没准备好」——绝不瞎猜尺度。
-- ``--debug``：弹出实时叠加图，把识别结果画在画面上并带滑条，用来现调参数。
 - ``--debug-task scan|turntable|align``：自驱调试。视觉自己反复发这一条请求、
   不等电控，也不打开串口，一直重复到按 Ctrl-C 或到 ``--max-seconds``。
 - ``--port N``：在这个端口上提供网页调试流（只读，见 ``docs/debug-stream-v1.md``），
-  浏览器用 ``frontend/`` 里的页面连上来即可看到画面与调试信息。不需要显示器。
+  浏览器用 ``frontend/`` 里的页面连上来即可看到画面与调试信息。不弹 OpenCV 窗口。
 """
 import argparse
 import time
@@ -93,7 +92,7 @@ def _selfdrive_link(cfg, debug_task, repeat_interval=None, align_l_mm=None,
     )
 
 
-def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
+def run(cfg_path, mode, max_seconds=120.0, debug_task=None,
         repeat_interval=None, align_l_mm=None, camera_height_mm=None,
         trace=False, port=None):
     cfg = load_config(cfg_path)
@@ -126,31 +125,22 @@ def run(cfg_path, mode, max_seconds=120.0, debug=None, debug_task=None,
 
         fsm.trace_printer = _print_trace
 
-    # 调试叠加图：默认关闭，配置或命令行显式打开才装配。
-    # 它只在主循环里按固定间隔刷一帧，不改任何测量行为。
-    view = None
-    want_debug = _debug_enabled(cfg) if debug is None else bool(debug)
-    # 网页调试流：给了端口就开，而且不需要显示器。它与窗口共用同一次取数，
-    # 所以开着网页不会再多读一帧相机、也不会多算一遍检出。
+    # 网页调试流：给了端口才装配，不弹任何 OpenCV 窗口，没有显示器也能用。
+    # 它每刷一帧取一份 PreviewData 交给 stream.push()，不会再多读一帧相机、
+    # 也不会多算一遍检出。
     stream = _build_stream(cfg, mode, port,
                            link.task if debug_task else None)
-    if want_debug or stream is not None:
+    view = None
+    if stream is not None:
         from .devices.debugview import DebugView
 
         dv = cfg.get("debug_view") or {}
         view = DebugView(cfg, interval_ms=dv.get("interval_ms", 100),
-                         trackbars=dv.get("trackbars", True),
-                         scale=dv.get("scale", 1.0),
-                         log_dir=cfg.get("log_dir", "logs"),
                          trace=bool(trace) or stream is not None,
                          # 自驱调试只调一条任务：画面上只画那一条相关的东西，
                          # 别的任务既不画也不算（任务 3 的同心圆每帧要花约 0.1 秒）
-                         focus_task=link.task if debug_task else None,
-                         font_px=dv.get("font_px", 18.0),
-                         # 只要网页、不要窗口：窗口连建都不建，数据照样取
-                         headless=not want_debug)
-        if stream is not None:
-            view.attach_sink(stream.push)
+                         focus_task=link.task if debug_task else None)
+        view.attach_sink(stream.push)
 
     if debug_task:
         print("[自驱调试] 反复执行「%s」，每 %.2fs 一轮；"
@@ -221,25 +211,12 @@ def _build_stream(cfg, mode, port, focus):
     return stream
 
 
-def _debug_enabled(cfg):
-    """``debug_view.enabled`` 或旧式布尔写法都认。缺省关闭。"""
-    dv = cfg.get("debug_view")
-    if isinstance(dv, dict):
-        return bool(dv.get("enabled", False))
-    return bool(dv)
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description="gongchuang-vision 比赛入口")
     ap.add_argument("--config", default="config/default.yaml")
     ap.add_argument("--mode", choices=["sim", "live", "replay"], default=None,
                     help="缺省读配置 mode 键")
     ap.add_argument("--max-seconds", type=float, default=120.0)
-    grp = ap.add_mutually_exclusive_group()
-    grp.add_argument("--debug", dest="debug", action="store_true",
-                     default=None, help="强制打开实时叠加图")
-    grp.add_argument("--no-debug", dest="debug", action="store_false",
-                     help="强制关闭实时叠加图")
     ap.add_argument("--debug-task", choices=["scan", "turntable", "align"],
                     default=None,
                     help="自驱调试：只反复跑这一条任务，不等电控、不开串口")
@@ -252,16 +229,16 @@ def main(argv=None):
                          "填错尺度会按比例偏")
     ap.add_argument("--trace", action="store_true", default=False,
                     help="打印任务 3 的完整识别过程（检出→半径过滤→尺度校验→"
-                         "挑三圆→消歧→换算），叠加图同时画出保留/舍去的圆与 circle sys")
+                         "挑三圆→消歧→换算），网页调试流同时带上保留/舍去的圆与 circle sys")
     ap.add_argument("--port", type=int, default=None,
-                    help="在这个端口上提供网页调试流（--debug-task、--debug 可照常叠加）；"
+                    help="在这个端口上提供网页调试流（--debug-task 可照常叠加）；"
                          "缺省读 debug_view.port，都没给就不开")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     setup_logging(cfg.get("log_dir", "logs"))  # 结构化 JSONL 运行日志（复盘用）
     mode = args.mode or cfg.get("mode", "sim")
     fsm = run(args.config, mode, max_seconds=args.max_seconds,
-              debug=args.debug, debug_task=args.debug_task,
+              debug_task=args.debug_task,
               repeat_interval=args.repeat_interval,
               align_l_mm=args.align_l, camera_height_mm=args.align_height,
               trace=args.trace, port=args.port)

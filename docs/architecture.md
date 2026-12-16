@@ -31,7 +31,7 @@ flowchart TB
     subgraph L4["设备层 src/devices/"]
         VIS["VisionPerceive<br/>qr() / turntable() / targets()<br/>mm_per_px / focal_px / preview()"]
         SIM["SimScene<br/>qr() / turntable() / targets()<br/>advance(dt) / frame()"]
-        DBG["debugview<br/>DebugView / draw / hud_lines<br/>apply_params（默认关闭）"]
+        DBG["debugview<br/>DebugView / draw / hud_lines<br/>PreviewData（不弹窗口）"]
         WEB["webstream<br/>WebStream / push / build_frame<br/>--port，只读网页调试流（默认关闭）"]
         FE["frontend/（仓库外可独立使用）<br/>index.html / stream.js / overlay.js<br/>只依赖 docs/debug-stream-v1.md"]
         LINK["MockMcu<br/>request_scan / turntable / align<br/>tick / poll / send"]
@@ -65,11 +65,9 @@ flowchart TB
     FSM --> CPOSE
     FSM --> TTALG
 
-    RUN -->|"debug_view.enabled 或 --debug"| DBG
     RUN -->|"--port 或 debug_view.port"| WEB
     DBG -->|"preview() 复用检出缓存"| VIS
     DBG -->|"preview() 无抖动观测"| SIM
-    DBG -->|"原地改 target / color"| CFG
     DBG -->|"每帧同一份 PreviewData → push()"| WEB
     WEB -->|"ws://host:port/ws（JSON + JPEG）"| FE
 
@@ -245,7 +243,7 @@ flowchart LR
     CFG --> C6["turntable<br/>regions / presence / min_fraction<br/>max_runner_up / min_inside_ratio<br/>motion_on / motion_off / hold_s / motion_roi"]
     CFG --> C7["color<br/>min_area / hsv_table"]
     CFG --> C8["camera_calib_file / log_dir<br/>replay_path / sim_images"]
-    CFG --> C9["debug_view<br/>enabled / interval_ms<br/>trackbars / scale"]
+    CFG --> C9["debug_view<br/>interval_ms / port / host<br/>jpeg_quality / max_width"]
 
     C1 --> D1["camera.make_camera"]
     C2 --> D2["SerialLink"]
@@ -255,7 +253,7 @@ flowchart LR
     C6 --> D6["MatchFSM._make_judge → turntable.make_judge<br/>VisionPerceive._regions / _motion_roi"]
     C7 --> D7["VisionPerceive._color_cfg → color_detect"]
     C8 --> D8["main._build_live<br/>load_camera_calib / setup_logging"]
-    C9 --> D9["main._debug_enabled → debugview.DebugView"]
+    C9 --> D9["main._build_stream → webstream.WebStream<br/>debugview.DebugView"]
     C10 --> D10["MatchFSM._do_pose → circle_pose.solve_circle_pose"]
 ```
 
@@ -333,9 +331,9 @@ flowchart LR
     RL -->|"读"| JSONL
 ```
 
-## 10. 实时叠加图的数据流
+## 10. 网页调试流的数据流
 
-只在 `--debug` 或 `debug_view.enabled` 打开时存在。它从感知层**借**一帧和这一帧的检出结果，画在副本上，再把画面交给窗口；测量结果一个字节都不改。
+只在 `--port` 或 `debug_view.port` 给了端口时存在。它从感知层**借**一帧和这一帧的检出结果，组成 `PreviewData`（含 `hud` 面板文字、每个该画的量），交给 `WebStream.push()` 推到网页；测量结果一个字节都不改。**不弹 OpenCV 窗口**（不调 `imshow`/`namedWindow`/`waitKey`），没有显示器也能用。
 
 ```mermaid
 flowchart LR
@@ -344,32 +342,31 @@ flowchart LR
         SP["SimScene.preview()<br/>preview=True 不耗随机序列"]
     end
 
-    subgraph PICK["取数与绘制（debugview）"]
+    subgraph PICK["取数与数据（debugview）"]
         DP["data_from_perceive<br/>→ PreviewData"]
         DS["data_from_scene<br/>→ PreviewData"]
         HUD["hud_lines<br/>mm/px / focal_px / 偏移 / 阈值 / 计数"]
-        DRAW["draw<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块 / 二维码框<br/>字号由 font_px 换算，focus 决定画哪一条任务"]
-        PANEL["draw_hud<br/>左上角半透明面板"]
+        DRAW["draw（算该画什么）<br/>光轴 / 靶圈 / 离光轴最近的圆 / 三个区域 / 色块 / 二维码框<br/>focus 决定取哪一条任务"]
     end
 
-    subgraph WIN["窗口"]
-        IM["cv2.imshow"]
-        KEY["waitKey<br/>q / Esc 退出，p 暂停，s 存图"]
-        TB["滑条 → apply_params<br/>原地改 cfg 的 target / color"]
+    subgraph OUT["出口"]
+        SINK["DebugView.attach_sink(stream.push)"]
+        WEB["WebStream.push()<br/>队列 + 独立线程编码 JPEG、发 JSON"]
+        FE["frontend/（浏览器画标记与面板）"]
     end
 
     VP --> DP --> HUD
     SP --> DS --> HUD
     DP --> DRAW
     DS --> DRAW
-    DRAW --> PANEL --> IM
-    IM --> KEY
-    TB -.->|"下一帧立即生效"| VP
+    HUD --> SINK
+    DRAW --> SINK
+    SINK --> WEB --> FE
 ```
 
-三条不能破的约束：画在**副本**上（否则绿圈会进下一帧的检测输入）；`preview()` 只读一帧并复用检出缓存（否则叠加图会让主流程多算一遍）；sim 走 `preview=True`（否则开着窗口跑出的位姿与关掉时不同）。
+三条不能破的约束：画在**副本**上（否则绿圈会进下一帧的检测输入）；`preview()` 只读一帧并复用检出缓存（否则叠加图会让主流程多算一遍）；sim 走 `preview=True`（否则开着调试流跑出的位姿与关掉时不同）。
 
 调任务 1（`--debug-task scan`）时来源换成扫码相机：`preview(source="qr")` 读 `MultiCamera.qr_read()`，不跑同心圆与色块，只在这一帧上用 `qr_decode.locate_qr` 检一次二维码，框与文本都取自这一次检出——框与文本若各取一次，画面上会出现「框在这、文本却是上一帧的」。
 
-网页调试流（`--port`）挂在同一条取数链上：`DebugView.attach_sink(stream.push)` 之后，每次刷新的那一份 `PreviewData` 除了画到窗口，也交给 `WebStream.push()` 排进发送队列。`WebStream` 在独立线程里编码 JPEG、发 JSON，主循环只等一次入队。消息格式是独立契约 `docs/debug-stream-v1.md`，`frontend/` 只依赖那份文档；`tests/test_webstream.py` 用真实 socket 按文档收一遍并逐项对账。
+`DebugView.attach_sink(stream.push)` 之后，每次刷新的那一份 `PreviewData` 交给 `WebStream.push()` 排进发送队列。`WebStream` 在独立线程里编码 JPEG、发 JSON，主循环只等一次入队。消息格式是独立契约 `docs/debug-stream-v1.md`，`frontend/` 只依赖那份文档；`tests/test_webstream.py` 用真实 socket 按文档收一遍并逐项对账。
 
