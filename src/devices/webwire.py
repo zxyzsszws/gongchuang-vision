@@ -19,7 +19,9 @@ VERSION = 1
 IMG_MAGIC = b"GV"
 IMG_HEADER = struct.Struct("<2sBBBBI")
 IMG_KIND_JPEG = 1
-IMG_STREAM_FRAME = 0
+# Picture sources on the binary channel.
+IMG_STREAM_FRAME = 0       # main-camera preview
+IMG_STREAM_QR = 1          # QR camera preview
 
 
 def json_bytes(msg):
@@ -106,6 +108,18 @@ def _pose_entry(pose):
             "judged": judged}
 
 
+def _boxes(boxes):
+    out = []
+    for text, pts in boxes or ():
+        try:
+            points = [[float(p[0]), float(p[1])] for p in pts]
+        except (TypeError, ValueError, IndexError):
+            continue
+        out.append({"text": text if isinstance(text, str) else "",
+                    "points": points})
+    return out
+
+
 def build_frame(data, seq, t, fps):
     """``PreviewData`` -> ``frame`` message (fields in docs/debug-stream.md)."""
     canvas = data.canvas
@@ -117,14 +131,7 @@ def build_frame(data, seq, t, fps):
     has_image = note is None
     by_index = {r.index: r for r in data.readings}
     shift, still = data.region_shift or {}, data.region_still_s or {}
-    boxes = []
-    for text, pts in data.qr_boxes or ():
-        try:
-            points = [[float(p[0]), float(p[1])] for p in pts]
-        except (TypeError, ValueError, IndexError):
-            continue
-        boxes.append({"text": text if isinstance(text, str) else "",
-                      "points": points})
+    qr_boxes = _boxes(data.qr_boxes)
     return {
         "type": "frame",
         "seq": int(seq),
@@ -144,9 +151,40 @@ def build_frame(data, seq, t, fps):
                                   still.get(region.index))
                     for region in data.regions],
         "qr": {"text": data.qr_text if isinstance(data.qr_text, str) else None,
-               "boxes": boxes},
+               "boxes": qr_boxes},
         "pose": _pose_entry(data.pose),
     }
+
+
+# ---------- QR preview (second camera) ----------
+
+def build_qr_frame(qr_data):
+    """``QrPreviewData`` -> ``qr_frame`` message (fields in docs/debug-stream.md)."""
+    image = qr_data.image
+    if hasattr(image, "shape"):
+        h, w = int(image.shape[0]), int(image.shape[1])
+    else:
+        h = w = 0
+    note = qr_data.note or None
+    has_image = note is None and bool(w and h)
+    boxes = _boxes(qr_data.boxes)
+    decoded = qr_data.text if isinstance(qr_data.text, str) else None
+    return {
+        "type": "qr_frame",
+        "available": bool(getattr(qr_data, "available", True)),
+        "from_main": bool(getattr(qr_data, "from_main", False)),
+        "has_image": has_image,
+        "note": note if not has_image else None,
+        "frame_size": [w, h] if has_image else None,
+        "text": decoded,
+        "boxes": boxes,
+    }
+
+
+def build_qr_unavailable(reason="QR camera unavailable"):
+    return {"type": "qr_frame", "available": False, "from_main": False,
+            "has_image": False, "note": reason, "frame_size": None,
+            "text": None, "boxes": []}
 
 
 # ---------- FSM log_events -> events message ----------
@@ -220,20 +258,23 @@ def event_entry(entry):
     return kind, extra, text, tail
 
 
-def build_hello(interval_ms, config):
-    """First message after connecting: version, label table and config."""
+def build_hello(interval_ms, config, qr=None):
+    """First message after connecting: version, label table, config and QR info."""
     from .overlay_draw import BLOB_COLORS
 
     colors = {}
     for cid, name in COLOR_NAMES.items():
         b, g, r = BLOB_COLORS.get(cid, (80, 80, 80))
         colors[str(cid)] = {"name": name, "hex": "#%02x%02x%02x" % (r, g, b)}
+    qr_info = {"available": bool((qr or {}).get("available", False)),
+               "from_main": bool((qr or {}).get("from_main", False))}
     return {"type": "hello", "protocol": PROTOCOL, "version": VERSION,
             "interval_ms": int(interval_ms),
             "labels": {"colors": colors,
                        "tasks": {str(k): {"id": v, "name": TASK_LABELS[k]}
                                  for k, v in TASK_NAMES.items()},
                        "statuses": {str(k): v for k, v in STATUS_NAMES.items()}},
+            "qr": qr_info,
             "config": config}
 
 
@@ -245,22 +286,29 @@ def build_events(events, replay):
 
 
 class FramePayload:
-    """A pending ``frame``; JSON/JPEG encoding happens lazily exactly once."""
+    """A pending picture (main frame or QR frame); encoding happens once."""
 
-    def __init__(self, frame, image, jpeg_quality, max_width):
+    def __init__(self, frame, image, jpeg_quality, max_width,
+                 stream=IMG_STREAM_FRAME, seq=None):
         self.frame = frame
         self._image = image
         self._quality = int(jpeg_quality)
         self._max_width = int(max_width)
+        self._stream = int(stream)
+        self._seq = seq
         self._lock = threading.Lock()
         self.text = None
         self.image = None
+
+    def set_text(self, text):
+        self.text = text
+        return self
 
     def encode(self):
         with self._lock:
             if self.text is None:
                 image = self._encode_image()
-                if image is None and self.frame["has_image"]:
+                if image is None and self.frame.get("has_image"):
                     self.frame["has_image"] = False
                     self.frame["note"] = "image encoding failed"
                 self.text = json_bytes(self.frame)
@@ -284,6 +332,7 @@ class FramePayload:
             return None
         if not ok:
             return None
+        seq = int(self._seq if self._seq is not None else self.frame.get("seq", 0))
         head = IMG_HEADER.pack(IMG_MAGIC, VERSION, IMG_KIND_JPEG,
-                               IMG_STREAM_FRAME, 0, int(self.frame["seq"]))
+                               self._stream, 0, seq)
         return head + buf.tobytes()

@@ -12,6 +12,18 @@ from ..algorithms.ring_detect import pick_main
 
 
 @dataclass
+class QrPreviewData:
+    """One QR-camera preview: raw image + decoded boxes (may be absent)."""
+
+    image: object = None
+    text: str | None = None
+    boxes: tuple = ()
+    from_main: bool = False
+    note: str | None = None
+    available: bool = True
+
+
+@dataclass
 class PreviewData:
     """Everything needed to serialise one debug frame."""
 
@@ -139,8 +151,16 @@ class DebugView:
                 canvas=np.zeros((480, 640, 3), np.uint8),
                 frame_size=(640, 480),
                 note="no frame from camera")
-        self._sink(data, self._fps, fsm, now)
+        self._sink(data, self._fps, fsm, now, self._qr_preview(source))
         return True
+
+    def _qr_preview(self, source):
+        if not getattr(source, "has_qr_camera", False):
+            return QrPreviewData(available=False, note="QR camera unavailable")
+        try:
+            return source.scan_preview()
+        except Exception as exc:
+            return QrPreviewData(note="QR camera error: %s" % (exc,))
 
     def close(self):
         """No local window to close; kept for symmetric shutdown."""

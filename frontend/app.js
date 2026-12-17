@@ -5,6 +5,8 @@ import { drawFrame, drawNotice, fitRect } from "./overlay.js";
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");
 const ctx = canvas.getContext("2d");
+const qrCanvas = $("qr-scene");
+const qrCtx = qrCanvas.getContext("2d");
 
 const state = {
   conn: null,
@@ -12,11 +14,15 @@ const state = {
   frame: null,
   image: null,          // 最近一张解好的图
   imageSeq: -1,
+  qrFrame: null,        // qr_frame 消息：扫码相机画面与二维码框
+  qrImage: null,
+  qrImageSeq: -1,
   events: [],
   staleTimer: null,
 };
 // 文档约定：frame 的 JSON 与图片谁先谁后不保证。图片先到就先存着，等 frame 来配对
 const pendingImages = new Map();
+const pendingQrImages = new Map();
 const COLOR_SWATCH = { 1: "#f03c3c", 2: "#fac83c", 3: "#7878fa", 4: "#3cdc3c",
                        5: "#c8c8c8", 6: "#3ce6e6" };
 const BAD_KINDS = new Set(["BAD_REQUEST", "PROTOCOL_MISMATCH", "POSE_FAIL",
@@ -71,6 +77,12 @@ async function doConnect() {
   state.hello = null;
   state.frame = null;
   state.image = null;
+  state.imageSeq = -1;
+  state.qrFrame = null;
+  state.qrImage = null;
+  state.qrImageSeq = -1;
+  pendingImages.clear();
+  pendingQrImages.clear();
   state.events = [];
   state.conn = connect(buildUrls(host).ws, {
     onState: setState,
@@ -85,7 +97,7 @@ $("stop").addEventListener("click", () => {
   state.conn = null;
   setState("idle");
 });
-for (const id of ["show-mark", "show-hud", "zoom"]) {
+for (const id of ["show-mark", "show-hud", "zoom", "qr-show-mark"]) {
   $(id).addEventListener("change", render);
 }
 $("host").value = localStorage.getItem("vision-host") || "";
@@ -109,6 +121,10 @@ function handleMessage(msg) {
       state.frame = msg;
       armStale();
       break;
+    case "qr_frame":
+      state.qrFrame = msg;
+      armStale();
+      break;
     case "events": {
       // 历史补发（replay）与刚发生的（直播）可能重复：同一条以直播为准，
       // 因为「这是连上之前发生的」只对补发的那份成立
@@ -128,16 +144,23 @@ function handleMessage(msg) {
   render();
 }
 
-function handleImage({ seq, blob }) {
+function handleImage({ seq, stream, blob }) {
   const url = URL.createObjectURL(blob);
   const img = new Image();
+  const qr = stream === 1;
   img.onload = () => {
     URL.revokeObjectURL(url);
-    state.image = img;
-    state.imageSeq = seq;
-    // 图片可能比它的 frame 晚到：收到图时按它自己的 seq 找对应的 frame
-    if (state.frame && state.frame.seq !== seq) pendingImages.set(seq, img);
-    else render();
+    if (qr) {
+      state.qrImage = img;
+      state.qrImageSeq = seq;
+      if (state.qrFrame && state.qrFrame.seq !== seq) pendingQrImages.set(seq, img);
+    } else {
+      state.image = img;
+      state.imageSeq = seq;
+      // 图片可能比它的 frame 晚到：收到图时按它自己的 seq 找对应的 frame
+      if (state.frame && state.frame.seq !== seq) pendingImages.set(seq, img);
+    }
+    render();
   };
   img.src = url;
 }
@@ -154,34 +177,41 @@ function armStale() {
 // ---------- 画面 ----------
 
 function render() {
-  const stage = document.querySelector(".stage").getBoundingClientRect();
+  renderMainView();
+  renderQrView();
+  renderQrInfo();
+  renderTables(state.frame);
+}
+
+function renderMainView() {
+  const stage = document.querySelector(".view:not(.qr-view) .stage").getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   const zoomSel = $("zoom").value;
   const frame = state.frame;
   const size = frame?.frame_size || [640, 480];
 
-  // 画布始终与画面同一个宽高比：适应窗口时按外框算，固定倍数时按倍数算。
-  // 居中交给外层的 flex，这里只定尺寸
+  // 初始就按与画面同一个宽高比，响应窗口改变大小；
+  // 所有坐标均按线性比例换算，只缩放尺寸。
   let w, h;
   if (zoomSel === "fit") {
     const k = Math.min(stage.width / size[0], stage.height / size[1]);
     w = Math.max(1, Math.round(size[0] * k));
     h = Math.max(1, Math.round(size[1] * k));
   } else {
-    w = Math.round(size[0] * Number(zoomSel));
-    h = Math.round(size[1] * Number(zoomSel));
+    w = Math.max(1, Math.round(size[0] * Number(zoomSel)));
+    h = Math.max(1, Math.round(size[1] * Number(zoomSel)));
   }
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);      // 高分屏上按设备像素画，字才不糊
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);      // 高分辨屏下先按设备像素缩放才不糊
   const rect = fitRect(size, w, h);
 
   if (!state.hello) {
-    drawNotice(ctx, rect, state.conn ? "正在等待视觉发送第一帧…" : "在上方填视觉地址并点「连接」");
+    drawNotice(ctx, rect, state.conn ? "正在等待视觉端发来的第一帧。" : "上方填视觉地址后点「连接」。");
   } else if (frame && !frame.has_image) {
-    // 没有画面（相机还没给出帧）：画网格底图，标记照常画
+    // 没有画面（比如没收到图像）：画网格底图，能做的标记照旧画。
     drawFrame(ctx, $("show-mark").checked ? frame : null, rect, null);
   } else if (frame) {
     const img = state.imageSeq === frame.seq ? state.image : pendingImages.get(frame.seq);
@@ -192,12 +222,119 @@ function render() {
     }
     drawFrame(ctx, $("show-mark").checked ? frame : null, rect, state.image);
   } else {
-    drawNotice(ctx, rect, "正在等待第一帧…");
+    drawNotice(ctx, rect, "正在等待下一帧。");
   }
   if ($("show-hud").checked && frame) renderHud(frame.hud);
   else $("hud").innerHTML = "";
+}
 
-  renderTables(frame);
+/** 扫码相机画面：存在时显示，按原始比例适配舞台，并画二维码框。 */
+function renderQrView() {
+  const view = $("qr-view");
+  const qr = state.qrFrame;
+  const available = !!(state.hello?.qr?.available && qr && qr.available);
+  view.hidden = !available;
+  if (!available) {
+    qrCtx.clearRect(0, 0, qrCanvas.width, qrCanvas.height);
+    $("qr-hud").textContent = "";
+    return;
+  }
+  const size = qr.frame_size || [640, 480];
+  const stage = view.querySelector(".qr-stage").getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  // 画面按原始宽高比适配到舞台里，不裁不拉伸
+  const k = Math.max(0.01, Math.min(stage.width / size[0], stage.height / size[1]));
+  const w = Math.max(1, Math.round(size[0] * k));
+  const h = Math.max(1, Math.round(size[1] * k));
+  qrCanvas.width = Math.round(w * dpr);
+  qrCanvas.height = Math.round(h * dpr);
+  qrCanvas.style.width = w + "px";
+  qrCanvas.style.height = h + "px";
+  qrCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const rect = fitRect(size, w, h);
+  let img = state.qrImageSeq === qr.seq ? state.qrImage : pendingQrImages.get(qr.seq);
+  if (img) {
+    state.qrImage = img;
+    state.qrImageSeq = qr.seq;
+    pendingQrImages.clear();
+  }
+  const boxes = qr.boxes || [];
+  const qrHud = $("qr-hud");
+  if (!qr.has_image) {
+    drawNotice(qrCtx, rect, qr.note || "扫码相机暂无画面");
+    qrHud.textContent = "";
+    return;
+  }
+  qrCtx.drawImage(img, 0, 0, rect.w, rect.h);
+  if ($("qr-show-mark").checked) {
+    const X = (x) => x * rect.k;
+    const Y = (y) => y * rect.k;
+    qrCtx.lineWidth = 2;
+    qrCtx.strokeStyle = "#ffdc3c";
+    qrCtx.font = "13px ui-monospace, Consolas, monospace";
+    qrCtx.textBaseline = "alphabetic";
+    boxes.forEach((b, i) => {
+      const pts = (b.points || []).filter((p) => isNum(p[0]) && isNum(p[1]));
+      if (pts.length < 3) return;
+      qrCtx.beginPath();
+      pts.forEach((pt, j) => {
+        if (j === 0) qrCtx.moveTo(X(pt[0]), Y(pt[1]));
+        else qrCtx.lineTo(X(pt[0]), Y(pt[1]));
+      });
+      qrCtx.closePath();
+      qrCtx.stroke();
+      const x1 = Math.min(...pts.map((pt) => pt[0]));
+      const y1 = Math.min(...pts.map((pt) => pt[1]));
+      const label = b.text ? `QR${i + 1} ${b.text}` : `QR${i + 1} (not decoded)`;
+      const tw = qrCtx.measureText(label).width;
+      const bx = Math.max(0, Math.min(w - tw - 6, X(x1)));
+      const by = Math.max(13, Math.min(h - 4, Y(y1) - 6));
+      qrCtx.fillStyle = "rgba(0,0,0,0.75)";
+      qrCtx.fillRect(bx, by - 13, tw + 6, 17);
+      qrCtx.fillStyle = "#ffdc3c";
+      qrCtx.fillText(label, bx + 3, by);
+    });
+  }
+  const lines = [];
+  if (qr.from_main) lines.push("from MAIN camera");
+  lines.push(qr.text ? `text: ${qr.text}`
+    : (boxes.length ? `${boxes.length} box(es), not decoded` : "no QR in frame"));
+  qrHud.textContent = lines.join("\n");
+}
+
+function isNum(v) {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** 右侧「扫码相机」信息框：存在扫码相机时显示。 */
+function renderQrInfo() {
+  const section = $("qr-info-section");
+  const box = $("qr-info");
+  if (!state.hello) {
+    section.hidden = true;
+    return;
+  }
+  const qr = state.qrFrame;
+  const crate = state.hello.qr || {};
+  const cameraAvailable = !!(crate.available || qr?.available);
+  section.hidden = !cameraAvailable;
+  if (!cameraAvailable) return;
+  if (!qr) {
+    box.innerHTML = `<span class="na">正在等待扫码相机画面…</span>`;
+    return;
+  }
+  const from = qr.from_main ? "复用主相机" : "独立扫码相机";
+  const boxes = qr.boxes || [];
+  const boxCount = boxes.length
+    ? `${boxes.length} 个` + boxes.map((b) => (b.text ? `：${esc(b.text)}` : "（检出但未解码）")).join("；")
+    : "无";
+  box.innerHTML = rows(
+    ["画面来源", from],
+    ["帧尺寸", qr.frame_size ? `${qr.frame_size[0]} × ${qr.frame_size[1]}` : "-"],
+    ["解码文本", qr.text ? esc(qr.text) : `<span class="na">未解出</span>`],
+    ["二维码框", boxCount],
+    ["备注", qr.note ? esc(qr.note) : "-"],
+  );
 }
 
 /** 左上角的面板：原样显示视觉端 `frame.hud` 的文字。做成浮层，可以随时关掉。 */

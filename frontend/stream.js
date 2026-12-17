@@ -24,12 +24,13 @@ export function parseImage(bytes) {
   if (h[0] !== IMG_MAGIC0 || h[1] !== IMG_MAGIC1) return null;
   if (h[2] > SUPPORTED_VERSION) return null;        // 比自己新的格式：不猜
   if (h[3] !== IMG_KIND_JPEG) return null;          // 其它编码：本版本不认识
+  const stream = h[4];
   const seq = new DataView(bytes).getUint32(6, true); // 小端
-  return { seq, blob: new Blob([bytes.slice(IMG_HEADER)], { type: "image/jpeg" }) };
+  return { seq, stream, blob: new Blob([bytes.slice(IMG_HEADER)], { type: "image/jpeg" }) };
 }
 
 /**
- * 连接视觉。`onMessage(msg)` 收每条文本消息，`onImage({seq, blob})` 收每张图片。
+ * 连接视觉。`onMessage(msg)` 收每条文本消息，`onImage({seq, stream, blob})` 收每张图片。
  * 返回 { close }。断线后会自动重连（最长 5 秒一次），重新连上会收到新的 hello，
  * 所以调用方要把每次 hello 当作一次全新的开始。
  */

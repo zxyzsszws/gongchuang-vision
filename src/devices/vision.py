@@ -22,6 +22,7 @@ from ..algorithms.color_detect import measure_regions, region_specs
 from ..algorithms.qr_decode import QrDetector
 from ..algorithms.ring_detect import detect_targets, pick_main
 from .camera import CameraError
+from .preview import QrPreviewData
 
 # Overlay-only displacement threshold (pixels) for "still" display.
 OVERLAY_STILL_PX = 1.0
@@ -195,6 +196,27 @@ class VisionPerceive:
         self.overlay_shift, self.overlay_still_s = shift, still
 
     # ---------- debug preview ----------
+
+    def scan_preview(self):
+        """Read one QR-camera frame for the debug pane and return QrPreviewData.
+
+        Decoding errors are reported via ``note`` instead of propagating, so a
+        broken QR frame never breaks the web debug stream.
+        """
+        img = self._read_qr()
+        try:
+            text, found = self._qr_detector.decode(img)
+        except Exception as exc:
+            return QrPreviewData(image=img, note="QR decode error: %s" % (exc,))
+        boxes = []
+        for item in found:
+            pts = item.get("points")
+            if pts is not None:
+                boxes.append((item.get("text", ""), pts))
+            elif item.get("text"):
+                boxes.append((item["text"], None))
+        return QrPreviewData(image=img, text=text, boxes=tuple(boxes),
+                             from_main=bool(self.qr_from_main))
 
     def preview(self):
         """Read one main-camera frame and return ``(frame, targets)``.
