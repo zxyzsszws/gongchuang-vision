@@ -282,6 +282,7 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
                           "" if kept else "  ← " + why)
            for t, kept, why in judged[:MAX_LISTED_COMBOS]])
     if len(cands) < 3:
+        print(trace)
         return fail(ST_NOT_READY, f"半径合格的圆只有 {len(cands)} 个，不足 3 个",
                     rpx_pred=round(rpx_pred, 3), seen=len(targets))
 

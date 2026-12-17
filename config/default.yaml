@@ -204,4 +204,4 @@ debug_task:
   repeat_interval_s: 1.0
   align_l_mm: 600.0
   align_alpha_deg: 0.0
-  camera_height_mm: 600.0
+  camera_height_mm: 380.0
