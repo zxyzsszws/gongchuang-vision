@@ -11,15 +11,6 @@ class QrFormatError(ValueError):
 
 
 @dataclass(frozen=True)
-class Blob:
-    """一个颜色块（像素域），color_detect 的输出。"""
-
-    center: tuple
-    area: float
-    color: int
-
-
-@dataclass(frozen=True)
 class RegionSpec:
     """转盘上的一个固定区域（像素域）。
 

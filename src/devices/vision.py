@@ -18,7 +18,7 @@ import time
 import cv2
 import numpy as np
 
-from ..algorithms.color_detect import detect_colors, measure_regions, region_specs
+from ..algorithms.color_detect import measure_regions, region_specs
 from ..algorithms.qr_decode import QrDetector
 from ..algorithms.ring_detect import detect_targets, pick_main
 from .camera import CameraError
@@ -36,14 +36,12 @@ class VisionPerceive:
         self._qr_detector = QrDetector(config.camera.qr_model_dir)
         self._target_cfg = config.target
         self._hsv_table = config.color.hsv_table
-        self._color_min_area = config.color.min_area
         self._regions = region_specs(config.turntable.regions)
         self._motion_roi = config.turntable.motion_roi
 
         self._frame = None
         self._frame_new = False
         self._targets_cache = None
-        self._blobs_cache = None
         self._prev_small = None
         self._last_motion = 0.0
 
@@ -66,7 +64,6 @@ class VisionPerceive:
         self._frame_new = img is not self._frame
         self._frame = img
         self._targets_cache = None
-        self._blobs_cache = None
         return self._frame
 
     def _read_qr(self):
@@ -119,13 +116,6 @@ class VisionPerceive:
         if self._targets_cache is None:
             self._targets_cache = detect_targets(img, self._target_cfg)
         return list(self._targets_cache)
-
-    def _detect_blobs(self):
-        img = self._read()
-        if self._blobs_cache is None:
-            self._blobs_cache = detect_colors(
-                img, self._hsv_table, self._color_min_area)
-        return self._blobs_cache
 
     def ring(self):
         obs = self.targets()
@@ -207,7 +197,7 @@ class VisionPerceive:
     # ---------- debug preview ----------
 
     def preview(self):
-        """Read one main-camera frame and return ``(frame, targets, blobs)``.
+        """Read one main-camera frame and return ``(frame, targets)``.
 
         Uses the same cache as the task entries so a frame is detected once.
         Always reads a fresh frame because the debug view shows "now".
@@ -215,9 +205,6 @@ class VisionPerceive:
         img = self._read()
         if self._targets_cache is None:
             self._targets_cache = detect_targets(img, self._target_cfg)
-        if self._blobs_cache is None:
-            self._blobs_cache = detect_colors(
-                img, self._hsv_table, self._color_min_area)
         self.last_readings = measure_regions(img, self._regions, self._hsv_table)
         self._track_overlay_motion(self.last_readings)
-        return img, list(self._targets_cache), tuple(self._blobs_cache)
+        return img, list(self._targets_cache)

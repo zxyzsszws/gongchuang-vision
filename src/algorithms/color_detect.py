@@ -1,10 +1,9 @@
 """按 HSV 颜色表分割画面。
 
-两个入口，回答两个不同的问题：
-
-- ``detect_colors``：整幅画面里有哪些色块（质心与面积）。只给调试叠加图用。
-- ``measure_regions``：**某个圆里**各是什么颜色、占多少。任务 2 要的是这个——
-  电控问的是「1、2、3 号区域此刻各是什么颜色」，不是「画面里有什么」。
+只保留任务 2 真正用到的入口 ``measure_regions``：**某个圆里**各是什么颜色、
+占多少。任务 2 问的是「1、2、3 号区域此刻各是什么颜色」，不是「画面里有什么」。
+整幅画面的色块扫描（原 ``detect_colors`` / ``Blob``）只服务调试叠加参考，三个
+任务都用不上，已删除。
 
 ## 颜色表可以给多个区间
 
@@ -15,7 +14,7 @@
 import cv2
 import numpy as np
 
-from .types import Blob, RegionReading, RegionSpec
+from .types import RegionReading, RegionSpec
 
 
 def iter_ranges(entry):
@@ -36,28 +35,6 @@ def color_mask(hsv, entry):
         m = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
         out = m if out is None else cv2.bitwise_or(out, m)
     return out
-
-
-def detect_colors(img_bgr, hsv_table, min_area):
-    """按 HSV 颜色表检测色块，返回面积 >= min_area 的 Blob 列表。
-
-    hsv_table: {color_id: [[h_lo, s_lo, v_lo], [h_hi, s_hi, v_hi]]} 或多段写法。
-    """
-    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    blobs = []
-    for color_id, entry in hsv_table.items():
-        mask = color_mask(hsv, entry)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        contours, *_ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                                        cv2.CHAIN_APPROX_SIMPLE)
-        for c in contours:
-            area = cv2.contourArea(c)
-            if area >= min_area:
-                m = cv2.moments(c)
-                blobs.append(Blob(center=(m["m10"] / m["m00"],
-                                          m["m01"] / m["m00"]),
-                                  area=area, color=int(color_id)))
-    return blobs
 
 
 def measure_regions(img_bgr, regions, hsv_table, pad_ratio=1.5):

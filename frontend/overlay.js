@@ -86,15 +86,6 @@ export function drawFrame(ctx, frame, rect, image) {
   ctx.moveTo(w / 2, h / 2 - 8); ctx.lineTo(w / 2, h / 2 + 8);
   ctx.stroke();
 
-  // 色块（只作参考）
-  ctx.lineWidth = 1;
-  for (const b of frame.blobs || []) {
-    const rr = isNum(b.area) ? Math.sqrt(Math.max(b.area, 0) / Math.PI) : 0;
-    circle(b.center, rr, COLOR_RGB[b.color] || "#e63ce6", 1);
-    if (b.center) label(`c${b.color}`, b.center[0] - 8, b.center[1] + rr + 14,
-                        COLOR_RGB[b.color] || "#e63ce6");
-  }
-
   // 同心圆靶
   for (const t of frame.targets || []) {
     if (t.main) continue;                       // 主圆下面粗画一次

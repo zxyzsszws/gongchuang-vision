@@ -61,7 +61,6 @@ python -m src.main
 | 每个同心圆靶 | 青细圈 + `T r=60 n=4` | 圈数 `n` 低于 `target.min_rings` 的不算靶 |
 | 离光轴最近的那个 | 绿粗圈 + 十字 + 从光轴指过去的箭头 | 标签给半径、圈数、像素偏移。它只是**参考**，不再是任务 3 的依据 |
 | 任务 2 的三个区域 | 按认出的颜色上色 + `R1 c4 0.85` | 圆心与半径来自 `turntable.regions`；标签是区域号、此刻认出的色号与圆内占比。没认出颜色的区域画成灰圈 `R1 -` |
-| 色块 | 按色号上色 + `c4` | `color_detect` 的原始输出，只作参考；任务 2 的颜色以区域读数为准 |
 | 二维码 | 黄框 + `QR1 123+456…` | 来自主流程最近一次扫码检出（与 `qr.text` 同一帧，不是当前预览帧）；检出了却解不出来时标 `QR1 (not decoded)` |
 | 区域下方的运动行 | 与区域同色 `move 3.4px  still 1.25s` | 每个区域**这一帧相对上一张叠加图帧**动了多少像素、已经静止了多久。量不出来写 `-`，不拿 0 充数 |
 
@@ -74,7 +73,7 @@ python -m src.main
 
 位移取该区域主导色最大连通块的质心差（`VisionPerceive._track_overlay_motion`）。没用相位相关：区域里大部分是静止的卡座和背景，相位相关会锁在不动的那部分上，物料在动它也报 0。位移 ≥ 1px 算「在动」，静止时间从那一刻起算。这两个数**只给现场看，不参与任何判定**——任务 2 的「刚刚停止」仍由帧差门判。量不出来时（第一帧、区域里没物料、前后两帧认出的色号不同）写 `-`；前后两帧色号变了按「动过」重新计时。刷新间隔是 `web.interval_ms`（缺省 100ms），所以「上一帧」指上一张叠加图。
 
-**没有窗口、没有滑条、没有按键。** 本地不显示任何画面（不调 `cv2.imshow` / `namedWindow` / `waitKey`），也不在 OpenCV 窗口里改参数：改 `config/default.yaml` 里的 `target` / `color` 等参数后重启，网页上立刻看到新参数的效果（面板 `target r=[…] …` / `color min_area=…` 两行就是当前生效的值）。
+**没有窗口、没有滑条、没有按键。** 本地不显示任何画面（不调 `cv2.imshow` / `namedWindow` / `waitKey`），也不在 OpenCV 窗口里改参数：改 `config/default.yaml` 里的 `target` / `color` 等参数后重启，网页上立刻看到新参数的效果（面板 `target r=[…] …` 一行就是当前生效的值）。
 
 两点实现上的约束，都是「不这么做就会悄悄出错」：
 
@@ -255,7 +254,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 | `target` | 主圆检出参数（链式单路径，全部键见上文「主圆检测」一节）：`search_radius` 半径搜索范围（像素）、`min_rings` 至少几圈才认作靶、`roi` 取框、`gaussian_*` / `open_*` 预处理、`threshold_block`/`threshold_c` 自适应阈值、`min_dark`/`min_drop` 认环、`arc_*` 短弧筛选、`seed_*` 投票取峰、`profile_*` / `vote_blur` / `peak_rel` / `refine_*` / `ring_merge_px` |
 | `circle` | 三圆位姿：`r_mm` 三个圆外圈的实际半径、**`spacing_mm` 相邻圆心距**、`focal_px` 焦距换算到像素（任务 3 必须为正；缺失、非正或非法时任务 3 回 `ST_NOT_READY`，可写 `null`）、`radius_tol` 半径过滤容差 thr、`spacing_tol` 间距相对容差、`collinear_tol_px` 共线容差、`scale_tol` 尺度一致性上限、`diff_x/diff_y/diff_z` machine 原点相对 body 原点的偏移 |
 | `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 帧差门限、`hold_s` 静止要保持多久、`motion_roi` 帧差只看哪一块 |
-| `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调** |
+| `color` | `hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调**。`min_area` 已不再被任务逻辑使用（整幅色块参考已删除），仅保留键以兼容旧配置 |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl`，启动时也会打印生效配置 |
 | `web` | 网页调试流（只读，不弹窗口）：`port` 端口（缺省 `8765`；设 `0` 不开启）、`host` 监听网卡（缺省 `0.0.0.0`）、`interval_ms` 刷新间隔、`jpeg_quality` / `max_width` 推给网页的图片压缩质量与最长边上限 |
 
@@ -273,7 +272,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
    ```
    依次点参考长度的两个端点（主圆外圈直径、物料直径、直尺都行），工具按 `focal_px = 高度 ÷ 尺度` 打印结果；把打印的 `focal_px` 填进 `config/default.yaml` 的 `circle.focal_px`。`--height` 填**量的时候**相机离地高度：它决定焦距标定值，填错会导致任务 3 的半径过滤或尺度校验拦下（回 `ST_NOT_READY`）。加 `--sample-hsv 6` 可点 6 下物料输出 HSV 阈值建议。没相机时用 `--image frame.png`，或 `--from-points x1,y1,x2,y2` 走非交互。任务 2 不受这一条影响。
 7. **调检出参数**：网页调试流（`web.port`）比只看日志快得多——改 `config/default.yaml` 里的 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大）后重启程序，网页上会立刻显示每个圆的半径与圈数（面板两行 `target r=[…] …` 就是当前值）。
-8. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；改 `color.min_area` 后重启，网页上会立刻多出/少掉色块圈，左上角面板给出三个区域此刻的色号与圆内占比。
+8. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；重启后左上角面板给出三个区域此刻的色号与圆内占比。
 9. **扫码相机**：`camera.qr_index` 指向花雀广角相机索引；把 WeChatQRCode 的 4 个模型文件放好，`camera.qr_model_dir` 指向该目录——**留空会退化成 OpenCV 内建缺省模型，远距离小码识读率明显下降**。
 
 ## 7. 赛后日志复盘

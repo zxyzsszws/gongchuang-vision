@@ -96,7 +96,6 @@ WebSocket 上有两种帧：
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
   ],
-  "blobs": [{"center": [770.0, 644.0], "area": 12345.0, "color": 1}],
   "regions": [
     {
       "index": 1, "center": [770.0, 644.0], "radius": 85.0,
@@ -127,8 +126,7 @@ WebSocket 上有两种帧：
 | `targets[].radius_px` | number | 最外一圈的半径 |
 | `targets[].rings` | int | 认出的圈数 |
 | `targets[].main` | bool | 是否离画面中心最近的那一个 |
-| `blobs` | [对象] | 整幅画面里的色块，只作参考 |
-| `blobs[].center` / `area` / `color` | | 质心、面积（像素）、色号 |
+| `blobs` | [对象] | 保留字段：当前运行时不再检测整幅画面色块，恒为空数组 |
 | `regions` | [对象] | 转盘三个区域，按区域号排 |
 | `regions[].index` | int | 区域号，1、2、3 |
 | `regions[].center` / `radius` | | 区域的圆心与半径 |

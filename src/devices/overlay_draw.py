@@ -148,17 +148,6 @@ def draw(img, data, avoid=None, font_scale=1.0):
                                       (data.region_still_s or {}).get(region.index)),
               (c[0] - r, c[1] + r + 16), col, BASE_FONT * fs, avoid=avoid)
 
-    for b in data.blobs_px:
-        c = (int(round(b.center[0])), int(round(b.center[1])))
-        col = BLOB_COLORS.get(int(b.color), MAGENTA)
-        rr = max(1, int(round(math.sqrt(max(float(b.area), 0.0) / math.pi))))
-        cv2.circle(img, c, rr, col, 1, cv2.LINE_AA)
-        label = "c%d" % int(b.color)
-        lw = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX,
-                             0.40 * fs, 1)[0][0]
-        _text(img, label, (c[0] - lw // 2, c[1] + rr + 14), col, 0.40 * fs,
-              avoid=avoid)
-
     for i, box in enumerate(data.qr_boxes, 1):
         try:
             text, pts = box

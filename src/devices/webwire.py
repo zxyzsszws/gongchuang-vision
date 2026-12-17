@@ -139,8 +139,6 @@ def build_frame(data, seq, t, fps):
         "targets": [_target_entry(target, data.main is not None
                                   and _same_target(target, data.main))
                     for target in data.targets],
-        "blobs": [{"center": pair(b.center), "area": finite(b.area),
-                   "color": int(b.color or 0)} for b in data.blobs_px],
         "regions": [_region_entry(region, by_index.get(region.index),
                                   shift.get(region.index),
                                   still.get(region.index))

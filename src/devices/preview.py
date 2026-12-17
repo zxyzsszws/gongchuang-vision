@@ -18,7 +18,6 @@ class PreviewData:
     canvas: object
     targets: list = field(default_factory=list)
     main: object = None
-    blobs_px: tuple = ()
     regions: tuple = ()
     readings: tuple = ()
     focal_px: float | None = None
@@ -75,7 +74,6 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     lines.append("target r=[%s,%s] n>=%s dark=%s drop=%s thr_c=%s" % (
         sr[0], sr[1], t.get("min_rings", "-"), t.get("min_dark", "-"),
         t.get("min_drop", "-"), t.get("threshold_c", "-")))
-    lines.append("color min_area=%s" % config.color.min_area)
     return lines
 
 
@@ -84,7 +82,7 @@ def data_from_perceive(perceive, config, fsm=None, fps=0.0):
     got = perceive.preview()
     if got is None:
         return None
-    canvas, targets, blobs_px = got
+    canvas, targets = got
     h, w = canvas.shape[:2]
     cx, cy = w / 2.0, h / 2.0
     min_rings = int(config.target.get("min_rings", 3))
@@ -92,7 +90,6 @@ def data_from_perceive(perceive, config, fsm=None, fps=0.0):
     main = pick_main(targets, (cx, cy), min_rings=min_rings) if targets else None
     data = PreviewData(
         canvas=canvas, targets=targets, main=main,
-        blobs_px=tuple(blobs_px),
         regions=tuple(perceive.regions or ()),
         readings=tuple(perceive.last_readings or ()),
         focal_px=perceive.focal_px,
