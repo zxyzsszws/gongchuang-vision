@@ -43,9 +43,6 @@ function colorName(id) {
 function colorHex(id) {
   return state.hello?.labels?.colors?.[String(id)]?.hex || COLOR_SWATCH[id] || "#505050";
 }
-function taskName(id) {
-  return state.hello?.labels?.tasks?.[String(id)]?.name || (id ? `任务 ${id}` : "-");
-}
 function statusName(code) {
   return state.hello?.labels?.statuses?.[String(code)] || (code === undefined ? "-" : `状态 ${code}`);
 }
@@ -184,7 +181,7 @@ function render() {
   if (!state.hello) {
     drawNotice(ctx, rect, state.conn ? "正在等待视觉发送第一帧…" : "在上方填视觉地址并点「连接」");
   } else if (frame && !frame.has_image) {
-    // 没有画面（sim 模式或相机没给帧）：画网格底图，标记照常画
+    // 没有画面（相机还没给出帧）：画网格底图，标记照常画
     drawFrame(ctx, $("show-mark").checked ? frame : null, rect, null);
   } else if (frame) {
     const img = state.imageSeq === frame.seq ? state.image : pendingImages.get(frame.seq);
@@ -203,7 +200,7 @@ function render() {
   renderTables(frame);
 }
 
-/** 左上角的面板：与 OpenCV 调试窗口左上角的内容相同。做成浮层，可以随时关掉。 */
+/** 左上角的面板：原样显示视觉端 `frame.hud` 的文字。做成浮层，可以随时关掉。 */
 function renderHud(lines) {
   const el = $("hud");
   if (el.childElementCount !== (lines || []).length) {
@@ -213,11 +210,7 @@ function renderHud(lines) {
 }
 
 function renderTables(frame) {
-  const focus = state.hello?.focus;
   $("status").querySelector("tbody").innerHTML = rows(
-    ["运行模式", esc(state.hello?.mode || "-")],
-    ["只调的任务", focus ? `任务 ${focus} ${esc(taskName(focus))}` : "三条都调"],
-    ["画面来自", { main: "主摄", qr: "扫码相机", sim: "合成场景（无画面）" }[frame?.source] || "-"],
     ["帧", frame ? `${frame.seq}` : "-"],
     ["推送速率", num(frame?.fps, 1, " 帧/秒")],
     ["时钟", num(frame?.t, 2, " 秒")],
@@ -251,8 +244,7 @@ function renderTables(frame) {
         ["　相对上一帧移动", num(r.move_px, 1, " 像素")],
         ["　已静止", num(r.still_s, 2, " 秒")],
       );
-  }).join("") : `<tr><td colspan="2" class="na">当前没有在量转盘区域${
-    focus === 1 || focus === 3 ? "（只调任务 " + focus + " 时不量）" : ""}</td></tr>`;
+  }).join("") : `<tr><td colspan="2" class="na">当前没有在量转盘区域</td></tr>`;
 
   const pose = frame?.pose;
   $("pose").className = "box" + (pose ? "" : " none");
@@ -268,8 +260,6 @@ function renderTables(frame) {
   if (targets.length) {
     parts.push(`圆靶 ${targets.length} 个：` + targets.map((t) =>
       `${t.main ? "主圆" : "圆靶"} r=${num(t.radius_px, 1)} n=${t.rings ?? "-"}`).join("，"));
-  } else if (focus === 1 || focus === 2) {
-    parts.push(`<span class="na">只调任务 ${focus} 时不检出同心圆</span>`);
   } else {
     parts.push(`<span class="na">没有检出同心圆</span>`);
   }

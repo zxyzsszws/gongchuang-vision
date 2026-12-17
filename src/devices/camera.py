@@ -1,75 +1,39 @@
-"""相机源：USB 摄像头 / 视频文件 / 图片序列目录 + 工厂。
-
-CameraSource 协议：read() -> (ok, frame|None)，与 cv2.VideoCapture.read() 同形，
-上层无需关心具体来源。
-
-双相机分工（与方案文档一致）：主摄（``camera.main_index``）负责环识别，
-扫码相机（``camera.qr_index``，花雀广角）专职扫码；``qr_index`` 缺省时扫码
-复用主摄（此前该配置项一直是死键，现在生效）。
-
-``MultiCamera`` 把主摄的 ``read()`` 与扫码相机的 ``qr_read()`` 合成一个对象，
-VisionPerceive 因此无需区分单/双相机。
-"""
-import glob
-import os
-from typing import Protocol, runtime_checkable
-
+"""USB camera sources and fail-fast camera assembly."""
 import cv2
 import numpy as np
 
 
-@runtime_checkable
-class CameraSource(Protocol):
-    def read(self) -> tuple[bool, np.ndarray | None]: ...
+class CameraError(RuntimeError):
+    """Raised when a required camera cannot be opened or read."""
 
 
 class USBCamera:
-    def __init__(self, index, width=640, height=480, fps=30):
-        self._cap = cv2.VideoCapture(index)
-        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        self._cap.set(cv2.CAP_PROP_FPS, fps)
+    def __init__(self, index, width, height):
+        self._index = index
+        self._cap = cv2.VideoCapture(int(index) if str(index).isdigit() else index)
+        if not self._cap.isOpened():
+            self._cap.release()
+            raise CameraError(f"camera {index} could not be opened")
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
 
     def read(self):
-        return self._cap.read()
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            raise CameraError(f"camera {self._index} stopped returning frames")
+        return ok, frame
 
     def release(self):
         self._cap.release()
-
-
-class VideoFile:
-    def __init__(self, path):
-        self._cap = cv2.VideoCapture(path)
-
-    def read(self):
-        return self._cap.read()
-
-    def release(self):
-        self._cap.release()
-
-
-class ImageFolder:
-    def __init__(self, dir_path, loop=False):
-        self._files = sorted(glob.glob(os.path.join(dir_path, "*.png")))
-        self._i, self._loop = 0, loop
-
-    def read(self):
-        if self._i >= len(self._files):
-            if not self._loop:
-                return False, None
-            self._i = 0
-        frame = cv2.imread(self._files[self._i])
-        self._i += 1
-        return frame is not None, frame
 
 
 class MultiCamera:
-    """主摄 + 扫码相机：read() 走主摄，qr_read() 走扫码相机（缺省回落到主摄）。"""
+    """Main camera for vision; optional second camera for QR decoding."""
 
     def __init__(self, main, qr=None):
-        self._main, self._qr = main, qr
-        # 最近一次 qr_read 是不是回落到主摄：调试叠加图靠它如实写明画面来自哪一路
-        self.qr_from_main = True
+        self._main = main
+        self._qr = qr
+        self.qr_from_main = qr is None
 
     def read(self):
         return self._main.read()
@@ -78,12 +42,8 @@ class MultiCamera:
         if self._qr is None:
             self.qr_from_main = True
             return self._main.read()
-        ok, frame = self._qr.read()
-        if ok and frame is not None:
-            self.qr_from_main = False
-            return ok, frame
-        self.qr_from_main = True
-        return self._main.read()
+        self.qr_from_main = False
+        return self._qr.read()
 
     def release(self):
         self._main.release()
@@ -91,15 +51,20 @@ class MultiCamera:
             self._qr.release()
 
 
-def make_camera(cfg, mode):
-    if mode == "live":
-        cam_cfg = cfg["camera"]
-        main = USBCamera(cam_cfg["main_index"], cam_cfg["width"], cam_cfg["height"])
-        qr_index = cam_cfg.get("qr_index")
-        if qr_index is None or qr_index == cam_cfg["main_index"]:
+class CameraFactory:
+    """Build the main/QR camera pair from typed config."""
+
+    def __init__(self, config):
+        self._config = config
+
+    def create(self):
+        cam = self._config.camera
+        main = USBCamera(cam.main_index, cam.width, cam.height)
+        if cam.qr_index is None or cam.qr_index == cam.main_index:
             return main
-        return MultiCamera(main, USBCamera(qr_index, cam_cfg["width"], cam_cfg["height"]))
-    if mode == "replay":
-        path = cfg["replay_path"]
-        return VideoFile(path) if path.endswith((".mp4", ".avi")) else ImageFolder(path)
-    return ImageFolder(cfg["sim_images"], loop=True)
+        try:
+            qr = USBCamera(cam.qr_index, cam.width, cam.height)
+        except Exception:
+            main.release()
+            raise
+        return MultiCamera(main, qr)

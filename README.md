@@ -1,14 +1,13 @@
-# 工创赛 · 智能搬运视觉系统（gongchuang-vision）
+﻿# 工创赛 · 智能搬运视觉系统（gongchuang-vision）
 
 2026 年工程创新大赛「智能搬运」赛项的**视觉侧**软件。分工是「**视觉只测量、电控全规划**」，而且自 V2.2.0 起改成**完全按需应答**：视觉平时一句话都不说，电控发一条请求才回一帧结果。
 
 - 视觉只回答三个问题：任务计划是什么、转盘停下那一刻 1、2、3 号区域各是什么颜色、车身相对三个圆构成的坐标系在哪、朝哪；
 - 视觉不规划路径、不下发目标点、不判断动作是否完成，也不主动上报任何东西——那些全部由电控负责。
 
-- 协议文档（交电控组冻结）：[`docs/protocol-v2.4.0.md`](docs/protocol-v2.4.0.md)
-- 通信全过程演示（浏览器直接打开）：[`docs/v2.4.0-comm-demo.html`](docs/v2.4.0-comm-demo.html)
-- 上一版（已被取代，仅作历史）：[`docs/protocol-v2.3.0.md`](docs/protocol-v2.3.0.md)、[`docs/protocol-v2.2.0.md`](docs/protocol-v2.2.0.md)、[`docs/protocol-v2.1.0.md`](docs/protocol-v2.1.0.md)
-- 设计规格：[`docs/superpowers/specs/2026-10-14-gongchuang-vision-design.md`](docs/superpowers/specs/2026-10-14-gongchuang-vision-design.md)
+- 协议文档（交电控组冻结）：[`docs/protocol.md`](docs/protocol.md)
+- 网页调试流格式：[`docs/debug-stream.md`](docs/debug-stream.md)
+- 部署说明：[`docs/deploy-jetson.md`](docs/deploy-jetson.md)
 
 ## 1. 环境安装
 
@@ -28,161 +27,46 @@
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-全部 379 项测试**无需任何硬件**。覆盖范围：
-
-- 协议层：帧编解码往返、粘包/断包/坏校验、CRC 与数据手册对齐；
-- 文档对账：`docs/protocol-v2.4.0.md` 的表 1-4~1-12、任务长度、字节级样例必须与实现逐项一致；
-- 算法层：主圆检出（轮廓法 + 充满度 + 去重）、按「离画面中心最近」挑主圆、对准解算的正解反查；
-- 转盘三个区域：两道门（先看到运动、再确认静止）、三种到位判据各自的判据与边界情况、认不出颜色时整帧不成立；
-- 任务计划：二维码四组数字的分组规则、按颜色配对算第二批暂存区靶号；
-- 端到端：MockMcu 按真实电控的方式问话（等不到结果就重发原帧）→ 视觉逐条作答；
-- live 链路：合成图像 → 检出主圆/色块 → 外参换算 → 结果；
-- 网页调试流：画图不改原帧、面板文字全 ASCII、开着网页不改变运行结果、不弹 OpenCV 窗口也不碰 HighGUI、同一帧只取一次；
-- 自驱调试：请求长度与协议一致、收到结果前不发第二条、每条换新 seq（不命中去重）、任务 3 带 l/h、三条任务各自反复跑通；
-- 三圆位姿：半径过滤、共线与间距校验、180° 歧义取 |yaw| 小的解、尺度自洽、四个坐标系朝向与符号；
-- 主圆检测（`ring_detect`）：链式单路径——虚线靶三个都能认出、最外圈半径不被并小、纸面纹理不会变成假靶、纯纹理不出靶、ROI 结果按偏移加回整图坐标、链上每一步都出图；
-- 识别过程（`--trace`）：每一步都留下文字、每个检出圆的取舍带原因、过程不改判定、叠加图多画一层、输出能被 GBK 控制台编码。
-
-`pytest.ini` 已设 `pythonpath=.`，在仓库根目录运行即可。
+`pytest.ini` 已设 `pythonpath=.`、`testpaths=tests`，在仓库根目录运行即可。**当前仓库未包含 `tests/` 目录**（`tests/fixtures/imgs/` 也在 `.gitignore` 中被忽略），运行前需先补充测试；不要假定仓库里存在现成测试套件。
 
 > Windows 注意：若 `python` 是 Microsoft Store 的占位符，命令会静默失败（退出码 1、无输出）。请直接写 `.venv\Scripts\python.exe`。
 
-## 3. 三种运行模式
+## 3. 运行方式
+
+只有一种正常运行模式：相机 + 串口按需应答。入口没有命令行参数，直接运行：
 
 ```bash
-python -m src.main --config config/default.yaml --mode sim|replay|live [--max-seconds 120] [--port 8765]
+python -m src.main
 ```
 
-`--port` 开网页调试流（见「网页调试」一节）；不给端口（且 `debug_view.port` 为 `null`）就不推任何调试数据。本地永远不弹 OpenCV 窗口。`--debug-task` 与 `--port` 可以一起用。
+启动时读取 `config/default.yaml`，在终端打印生效配置并写入 `logs/run_*.jsonl`。**相机与串口都是必需的**：任一打不开、连不上或在运行中读取/写入失败，程序打印错误并以非零退出码退出（没有模拟/回放兜底路径）。运行到 `Ctrl-C` 是正常退出；进入 `SAFESTOP` 时退出码为 1。
 
-| 模式 | 链路 | 图像来源 | 需要的硬件 | 用途 |
-|---|---|---|---|---|
-| `sim` | MockMcu（按顺序问三条任务） | 合成感知（SimScene：按「东西相对光轴在哪」直接合成三件测量） | **无** | 端到端验证「问→答→重发去重」、CI |
-| `replay` | SerialLink 真实串口 | `replay_path` 指定的视频文件或图片目录 | 需串口可打开；无需相机 | 现场实拍素材回放调试识别 |
-| `live` | SerialLink 真实串口 | USBCamera（`camera.main_index` 主圆 + `camera.qr_index` 扫码） | 相机 + 串口 + **已标定相机外参** | 赛场实机运行与参数现调 |
+装配链路：`CameraFactory`（`camera.main_index` 主摄 + `camera.qr_index` 扫码，二者相同则复用）→ `VisionPerceive` → `MatchFSM` ← `SerialLink`（`serial.port`/`baudrate`）。`camera_calib_file` 缺失或无效时只打印警告并记录日志，程序照常启动，但任务 3 一律回 `ST_NOT_READY`；任务 2 是像素域的，不受影响。
 
-视觉单元是应答方，不判断比赛何时结束，因此没有「完成」这个终态。退出码只区分「运行到时限」与「进入安全停止」。
+视觉单元是应答方，不判断比赛何时结束，因此没有「完成」这个终态。
 
-### 自驱调试（单独调某一个功能）
+### 网页调试（唯一的看画面方式）
 
-平时视觉是按需应答的：电控不问，它一句话都不说。现场想单独看扫码准不准、转盘三个区域判得稳不稳、三圆位姿解得对不对，就得等电控把车停稳再问一次；电控没接上时更是一片安静。加 `--debug-task` 之后，视觉**自己反复发这一条请求**，一直重复到按 `Ctrl-C` 或到 `--max-seconds`：
+配置里的 `web.port`（缺省 `8765`）就是网页调试流端口；启动后终端会打印可直接连接的地址，例如 `ws://192.168.31.135:8765/ws`。本地不弹任何 OpenCV 窗口（不调 `imshow`/`namedWindow`/`waitKey`），没有显示器的目标机也能用。用同一局域网里任意一台电脑的浏览器打开 `frontend/index.html`（托管方式见 `frontend/README.md`），在页面里填视觉那台机器的 `host:port` 就连上。
 
-```bash
-# 只反复扫码
-python -m src.main --mode live --debug-task scan
-
-# 只反复问转盘三个区域的颜色
-python -m src.main --mode live --debug-task turntable
-
-# 只反复解三圆位姿；臂伸出长度与相机高度在这里给（电控不在，没人报）
-python -m src.main --mode live --debug-task align \
-    --align-l 600 --align-height 600
-```
-
-| 参数 | 含义 |
-|---|---|
-| `--debug-task scan\|turntable\|align` | 选一条任务反复执行；不带这个参数就是正常模式 |
-| `--repeat-interval <秒>` | 收到结果后隔多久再发下一条（缺省读 `debug_task.repeat_interval_s`，再缺省 1.0） |
-| `--align-l` / `--align-height` | 任务 3 请求里要带的臂伸出长度、相机相对 machine 原点的高度 |
-| `--trace` | 打印任务 3 的完整识别过程；叠加图同时画出保留/舍去的圆与 circle sys（见下） |
-
-每收到一条结果就在终端打印一行中文摘要，例如 `#3 三圆位姿 → 成功 x=120mm y=-340mm yaw=-3.5°`、`#2 转盘三区域颜色 → 成功 1号=4 绿 | 2号=5 黑 | 3号=2 黄`、失败时写明是「没认齐三个圆」还是「没读到码」。可以配 `--port 8765` 边反复跑边在网页上看画面——是现场调参最快的姿势。
-
-三点实现上的约束：
-
-- **不打开串口**。现场调试常常根本没接电控，打开串口只会直接报错。结果只在终端打印，不往串口发一个字节。
-- **每条请求都换新的 seq**。seq 不变就会命中状态机的去重键，变成「原样重发上次结果」——看着在跑，其实一直没重新测。
-- **收到结果之前不发第二条**。同一时刻只有一条在处理，否则会顶掉还在等的作业（比如把转盘停止判定重新计时）。任务 3 的相机高度要填**当前真实高度**：视觉靠它预测圆的像素半径并校验尺度，填错时位置会整体按比例偏，而且不报错。
-
-`--mode sim` 下也能用（没有相机，走合成感知），不用硬件就能验证这条链路本身。
-
-### 看清识别圆的每一步（`--trace`）
-
-三圆位姿失败时，日志里只有一句「半径合格的圆只有 2 个」或「间距对不上」——到底画面里
-认出了什么、哪个圆被舍了、为什么舍，看不出来。加 `--trace` 之后，每一轮都把过程摊开：
-
-```bash
-python -m src.main --mode live --debug-task align --port 8765 --trace
-```
-
-终端每轮打印一次：
-
-```
-── 三圆位姿解算过程（第 1 轮）
-[OK] 检出 4 个同心圆靶
-        · (120.0, 239.9) r=60.0 n=4
-        · (320.0, 240.2) r=60.0 n=4
-        · (520.0, 239.6) r=60.0 n=4
-        · (60.0, 60.0) r=20.0 n=3
-[OK] 预测半径 rpx = f·r/H = 600.0×60.0/600.0 = 60.00 px，容差 ±15% → [51.00, 69.00]
-      保留 3 个，舍去 1 个
-        keep (120.0, 239.9) r=60.0 n=4
-        keep (320.0, 240.2) r=60.0 n=4
-        keep (520.0, 239.6) r=60.0 n=4
-        drop (60.0, 60.0) r=20.0 n=3  ← 半径 20.0 不在 [51.0, 69.0]
-[OK] 实测尺度 k = r ÷ 平均实测半径 = 60.0 ÷ 60.00 = 1.0000 mm/px
-      校验 H/f = 600.0 ÷ 600.0 = 1.0000 mm/px，偏差 0.00%（上限 15%）
-[OK] 期望相邻间距 200.0 mm ÷ k = 200.0 px；容差 10%，共线容差 6.0 px
-      候选组合 1 组
-[OK] 原点 O = 中间圆 (320.0, 240.2) r=60.0 n=4
-      两个候选 yaw：-0.08° 与 -179.81°（相差 180°，图案绕 O 转半圈后相同）
-      取 |yaw| 小的 → -0.08°
-[OK] 相机光轴在 circle sys = (0.0, -0.2) mm
-      相机相对 body 原点 D（body 口径）= (0.0, -600.0) mm
-      D 转进 circle 口径 = (0.8, -600.0) mm
-      body = cam - D = (-0.8, 599.8) mm
-[OK] → ST_OK：x=-0.8 mm，y=599.8 mm，yaw=-0.08°
-```
-
-哪一步拦住的，过程就停在哪一步，最后一行是 `[NG] → ST_NOT_READY / ST_UNSOLVABLE` 加原因。
-
-网页（`--port` 时）同时多画一层：
-
-| 画的东西 | 颜色 | 含义 |
-|---|---|---|
-| 保留的圆 | 绿粗圈 + `KEEP r=…` | 半径落在预测范围内 |
-| 舍去的圆 | 红细圈 + `DROP r=…` | 半径不在范围内 |
-| circle sys | 品红 `O` + `X` / `Y` 箭头 | 原点是中间圆，X 指向 `yaw≈0` 时画面左侧那个圆 |
-| body 原点 | 黄十字 + `BODY (x,y)mm yaw=…` | 解算结果换回画面里的位置 |
-
-**记录过程不改变任何判定**：`trace` 只是把已经算出来的中间量留下，不参与任何分支，
-所以开着 `--trace` 与关掉它得到的 x、y、yaw 逐位相同。
-
-### 网页调试（`--port`，唯一的看画面方式）
-
-加 `--port` 就开一个**只读**的网页调试流，画面和调试信息全部推到网页上；本地不弹任何 OpenCV 窗口（不调 `imshow`/`namedWindow`/`waitKey`），所以没有显示器的目标机也能用：
-
-```bash
-python -m src.main --mode live --debug-task turntable --port 8765
-```
-
-启动后终端会打印可直接打开的地址，例如 `ws://192.168.31.135:8765/ws`。用同一局域网里任意一台电脑的浏览器打开 `frontend/index.html`（怎么托管见 `frontend/README.md`），在页面里填视觉那台机器的 `host:port` 就连上。
-
-- **数据只取一次**：`DebugView` 按 `debug_view.interval_ms` 取一份 `PreviewData` 交给 `WebStream.push()`，不是另外再读一帧，也不重新检出。网页拿到的是这一份的 JSON 与原始画面 JPEG，标记由网页按坐标自己画。
-- **不改任何测量**：它只把数据放进队列，编码与发送在独立的线程里做；卡住的浏览器会被断开而不是拖住主循环。`tests/test_webstream.py` 有一条用例核对「开着网页跑出的结果与关着网页逐位相同」。
-- **传什么**：一份 JSON（帧号、时间、画面尺寸、每个圆靶、每个区域的颜色与占比、位移与静止时长、二维码框、最近一次位姿、面板文字）加一张原始画面的 JPEG。字段与字节布局全部写在 **`docs/debug-stream-v1.md`** 里；`frontend/` 只依赖那份文档，不引用仓库里任何别的文件。
-- **`--port` 与 `debug_view.port`**：命令行 `--port` 优先，其次是 `debug_view.port`（缺省 `null` 即不开）。`debug_view.host` 缺省 `0.0.0.0`（同一局域网都能看），只想本机看填 `127.0.0.1`。`jpeg_quality` / `max_width` 控制推给网页的图片大小。端口被占用时只打印一句警告，不影响主程序。
+- **数据只取一次**：`DebugView` 按 `web.interval_ms` 取一份 `PreviewData` 交给 `WebStream.push()`，不是另外再读一帧，也不重新检出。网页拿到的是这一份的 JSON 与原始画面 JPEG，标记由网页按坐标自己画。
+- **不改任何测量**：它只把数据放进队列，编码与发送在独立线程里做；卡住的浏览器会被断开而不是拖住主循环。
+- **传什么**：一份 JSON（帧号、时间、画面尺寸、每个圆靶、每个区域的颜色与占比、位移与静止时长、二维码框、最近一次位姿、面板文字）加一张原始画面的 JPEG。字段与字节布局全部写在 **`docs/debug-stream.md`** 里；`frontend/` 只依赖那份文档，不引用仓库里任何别的文件。
+- **配置项**：`web.port` 端口（设为 `0` 不开启）、`web.host` 监听网卡（缺省 `0.0.0.0`，同一局域网都能看；只想本机看填 `127.0.0.1`）、`web.interval_ms` 刷新间隔、`web.jpeg_quality` / `web.max_width` 推给网页的图片压缩质量与最长边上限。端口被占用时只打印警告，不影响主程序。
 - **只读**：本版本视觉 → 网页是单向的，网页不能改参数、不能发请求。要改参数改 `config/default.yaml` 后重启。
-- 单独调试用的 `--debug-task` 与 `--port` 互不影响，可以一起用（`--debug-task turntable --port 8765`）。
 
 ### 网页上看什么（叠加图内容）
 
-调参最费时间的不是改 yaml，而是改完不知道画面里到底发生了什么。`--port` 的网页上，视觉按下面这些内容把识别结果画在原始画面上（网页里可分别开关「标记」「面板」）：
-
-```bash
-python -m src.main --mode live --port 8765
-```
-
-网页标记的含义：
+网页按 `frame` 里的坐标把识别结果画在原始画面上（网页里可分别开关「标记」「面板」）：
 
 | 画的东西 | 颜色 | 含义 |
 |---|---|---|
 | 画面中心十字 | 白 | 光轴落点。像素偏移全部相对它算 |
-| 每个同心圆靶 | 青细圈 + `T1 r=60 n=4` | 圈数 `n` 低于 `target.min_rings` 的不算靶。任务 3 要三个圆，所以三个都会被画出来 |
+| 每个同心圆靶 | 青细圈 + `T r=60 n=4` | 圈数 `n` 低于 `target.min_rings` 的不算靶 |
 | 离光轴最近的那个 | 绿粗圈 + 十字 + 从光轴指过去的箭头 | 标签给半径、圈数、像素偏移与毫米偏移。它只是**参考**，不再是任务 3 的依据 |
 | 任务 2 的三个区域 | 按认出的颜色上色 + `R1 c4 0.85` | 圆心与半径来自 `turntable.regions`；标签是区域号、此刻认出的色号与圆内占比。没认出颜色的区域画成灰圈 `R1 -` |
 | 色块 | 按色号上色 + `c4` | `color_detect` 的原始输出，只作参考；任务 2 的颜色以区域读数为准 |
-| 二维码 | 黄框 + `QR1 123+456…` | 只在 `--debug-task scan` 时画：框沿着检出的四个角点连，码歪框也跟着歪；检出了却解不出来时标 `QR1 (not decoded)` |
+| 二维码 | 黄框 + `QR1 123+456…` | 来自主流程最近一次扫码检出（与 `qr.text` 同一帧，不是当前预览帧）；检出了却解不出来时标 `QR1 (not decoded)` |
 | 区域下方的运动行 | 与区域同色 `move 3.4px  still 1.25s` | 每个区域**这一帧相对上一张叠加图帧**动了多少像素、已经静止了多久。量不出来写 `-`，不拿 0 充数 |
 
 左上角面板给出 `mm/px`、`focal_px`、离光轴最近那个圆的偏移、三个区域此刻的读数（`regions R1:c4/0.85 …`）、当前检出参数，以及 FSM 的三条任务计数与 `bad`/`resend`。没有外参时 `mm/px` 会显式显示为 `-`，不会假装成 1.0。
@@ -192,25 +76,19 @@ python -m src.main --mode live --port 8765
 - 圆的上方 `R1 c4 0.85`：区域号、此刻认出的色号与**圆内占比**。
 - 圆的下方 `move 3.4px  still 1.25s`：**相对上一张叠加图帧**动了多少像素、已经静止了多久。
 
-位移取该区域主导色最大连通块的质心差（`VisionPerceive._track_overlay_motion`）。没用相位相关：区域里大部分是静止的卡座和背景，相位相关会锁在不动的那部分上，物料在动它也报 0。位移 ≥ 1px 算「在动」，静止时间从那一刻起算。这两个数**只给现场看，不参与任何判定**——任务 2 的「刚刚停止」仍由帧差门判。量不出来时（第一帧、区域里没物料、前后两帧认出的色号不同）写 `-`；前后两帧色号变了按「动过」重新计时。刷新间隔是 `debug_view.interval_ms`（缺省 100ms），所以「上一帧」指上一张叠加图。
-
-**只画当前在调的那一条任务。** 配了 `--debug-task` 时，画面上只画那一条任务相关的东西：`turntable` 只画三个区域与读数，同心圆和整幅画面的色块圈都不画、也不跑检出（主圆检出每帧要花几十毫秒）；`align` 只画同心圆；`scan` 只画二维码的框，而且**画面是扫码相机（`camera.qr_index`）的画面**——扫码走的是那一路相机，主摄那张图对它毫无意义。面板上会多两行 `focus=task2` 与 `targets off`——**看不到这两行就说明跑的是改动之前的进程**；调 `scan` 时还会多出 `source=qr camera` 与 `qr boxes=N in this frame` 两行，看到 `source=main (no qr camera frame)` 就说明没配独立扫码相机，或那一帧没读到、回落到了主摄。不带 `--debug-task` 时三条都画，画面是主摄。
-
-**码框是现检的。** 框与文本来自叠加图正在显示的这一帧上的同一次检出（`qr_decode.locate_qr`），不是主流程上一次解码留下的——否则框画在这一帧、文本却是另一帧的，看着像「识别器认错位置」。面板上的 `qr=` 仍是主流程最近一次解码的结果，两者可能差一帧。
+位移取该区域主导色最大连通块的质心差（`VisionPerceive._track_overlay_motion`）。没用相位相关：区域里大部分是静止的卡座和背景，相位相关会锁在不动的那部分上，物料在动它也报 0。位移 ≥ 1px 算「在动」，静止时间从那一刻起算。这两个数**只给现场看，不参与任何判定**——任务 2 的「刚刚停止」仍由帧差门判。量不出来时（第一帧、区域里没物料、前后两帧认出的色号不同）写 `-`；前后两帧色号变了按「动过」重新计时。刷新间隔是 `web.interval_ms`（缺省 100ms），所以「上一帧」指上一张叠加图。
 
 **没有窗口、没有滑条、没有按键。** 本地不显示任何画面（不调 `cv2.imshow` / `namedWindow` / `waitKey`），也不在 OpenCV 窗口里改参数：改 `config/default.yaml` 里的 `target` / `color` 等参数后重启，网页上立刻看到新参数的效果（面板 `target r=[…] …` / `color min_area=…` 两行就是当前生效的值）。
 
-`sim` 模式下没有相机帧，网页里画一张灰底网格的合成底图（`hud` 里写明 `sim scene has no camera image`），但三个圆、三个区域、色块、面板都照常画——没有硬件时也能验证叠加图本身画得对不对。
+两点实现上的约束，都是「不这么做就会悄悄出错」：
 
-三点实现上的约束，都是「不这么做就会悄悄出错」：
+- 叠加图**画在帧的副本上**（网页端拿原始画面的 JPEG 与坐标自己画）。画到原帧上，绿圈会留在下一帧的输入里，被当成真的同心圆检出，于是参数越调越偏。
+- 文字标签**避开左上角面板**；网页端面板由 HTML 浮层显示在左上角。
 
-- 叠加图**画在帧的副本上**。画到原帧上，绿圈会留在下一帧的输入里，被当成真的同心圆检出，于是参数越调越偏。
-- 打开后**不改任何测量结果**。sim 的 `targets`/`turntable` 走 `preview=True`：不加抖动、不消耗随机序列，所以开着调试流跑出的位姿与关掉时完全一致。
-- 文字标签**避开左上角面板**（`draw` 的 `avoid` 参数）；网页端面板由 HTML 浮层显示在左上角。
 
 ### 主圆检测：只有虚线环这一条路径（链式流水线）
 
-`src/algorithms/ring_detect.py` 现在是链式实现，每一步只读上游产物、写自己的产物：
+`src/algorithms/ring_detect/` 现在是链式实现（按职责拆成 `base/context/preprocess/centers/rings/drawing` 等模块），每一步只读上游产物、写自己的产物：
 
 ```
 CropROI | GaussianBlur | AdaptiveThreshold | MorphOpen
@@ -260,9 +138,9 @@ CropROI | GaussianBlur | AdaptiveThreshold | MorphOpen
 容差 `ring_merge_px`（缺省 3px）。
 
 **逐步出图调试**：`build_pipeline(cfg)` 组装的就是上面这条链，`Context.stepper` 传一个
-带 `show(title, canvas, lines)` 与 `show_plot(title, canvas)` 的对象，每一步就会画一张
-叠加图（`stepper` 为 `None` 时纯算法跑一遍，主流程就是这样）。逐张弹窗、存 PNG 的
-调试驱动放在被 `.gitignore` 忽略的 `debug/` 里，不进版本库。
+带 `show(title, canvas, lines)` 与 `show_plot(title, canvas)` 的对象，每一步就会把中间结果
+交给它（`stepper` 为 `None` 时纯算法跑一遍，主流程就是这样）。运行时看画面与调试信息
+统一走 `web.port` 对应的网页调试流，不弹本地窗口。
 
 ## 4. 通信要点（细节见协议文档）
 
@@ -375,27 +253,23 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 
 | 键 | 含义 |
 |---|---|
-| `mode` | 缺省运行模式（命令行 `--mode` 优先） |
-| `camera` | `main_index` 主摄索引、`qr_index` 扫码相机索引（与主摄相同则复用）、`qr_model_dir` WeChatQRCode 模型目录、`width/height/fps` |
+| `camera` | `main_index` 主摄索引、`qr_index` 扫码相机索引（与主摄相同则复用）、`qr_model_dir` WeChatQRCode 模型目录、`width`/`height` 采集分辨率 |
 | `serial` | `port`（如 COM3 / `/dev/ttyTHS1`）、`baudrate`（默认 115200） |
-| `camera_calib_file` | 相机外参（像素→毫米）。任务 2 不用它（区域是像素域的圆）；**任务 3 必须有效**：缺了程序照常启动，但任务 3 一律回「没准备好」，见下节 |
-| `sim` | `jitter_px` 观测抖动（像素）、`turntable_omega01` 转盘角速度（0.1°/s 为单位，600 = 60°/s 即 6 秒一圈）、`turntable_stop_after_s` 多少秒后停住（留空 = 一直转） |
-| `timing` | 与协议表 1-12 一一对应：`frame_interval_ms` 取帧间隔、`scan_timeout_s` 扫码超时、`turntable_timeout_s` 转盘超时、`max_bad_requests` 连续不合法上限 |
+| `camera_calib_file` | 相机外参（像素→毫米与 `focal_px`）。任务 2 不用它（区域是像素域的圆）；**任务 3 必须有效**：缺了或无效时程序照常启动并警告，但任务 3 一律回「没准备好」，见下节 |
+| `timing` | 与协议表 1-12 一一对应：`frame_interval_ms` 主循环/取帧轮询间隔、`scan_timeout_s` 扫码超时、`turntable_timeout_s` 转盘超时、`max_bad_requests` 连续不合法上限 |
 | `target` | 主圆检出参数（链式单路径，全部键见上文「主圆检测」一节）：`search_radius` 半径搜索范围（像素）、`min_rings` 至少几圈才认作靶、`roi` 取框、`gaussian_*` / `open_*` 预处理、`threshold_block`/`threshold_c` 自适应阈值、`min_dark`/`min_drop` 认环、`arc_*` 短弧筛选、`seed_*` 投票取峰、`profile_*` / `vote_blur` / `peak_rel` / `refine_*` / `ring_merge_px` |
 | `circle` | 三圆位姿：`r_mm` 三个圆外圈的实际半径、**`spacing_mm` 相邻圆心距**、`radius_tol` 半径过滤容差 thr、`spacing_tol` 间距相对容差、`collinear_tol_px` 共线容差、`scale_tol` 尺度一致性上限、`diff_x/diff_y/diff_z` machine 原点相对 body 原点的偏移 |
 | `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 帧差门限、`hold_s` 静止要保持多久、`motion_roi` 帧差只看哪一块 |
 | `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调** |
-| `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl` |
-| `debug_view` | 网页调试流（只读，不弹窗口）：`port` 端口（缺省 `null` = 不开，命令行 `--port` 优先）、`host` 监听网卡（缺省 `0.0.0.0`）、`interval_ms` 刷新间隔、`jpeg_quality` / `max_width` 推给网页的图片压缩质量与最长边上限 |
-| `debug_task` | 自驱调试（`--debug-task`）的缺省值：`repeat_interval_s` 两轮之间隔几秒、`align_l_mm` 任务 3 请求里的臂伸出长度、`camera_height_mm` 相机相对 machine 原点的高度。命令行同名参数优先 |
-| `replay_path` / `sim_images` | replay 的视频/图片目录；sim 的循环图片源 |
+| `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl`，启动时也会打印生效配置 |
+| `web` | 网页调试流（只读，不弹窗口）：`port` 端口（缺省 `8765`；设 `0` 不开启）、`host` 监听网卡（缺省 `0.0.0.0`）、`interval_ms` 刷新间隔、`jpeg_quality` / `max_width` 推给网页的图片压缩质量与最长边上限 |
 
 ## 6. 赛前现场标定 Checklist
 
 1. **量三个圆**：外圈实际半径填进 `circle.r_mm`，相邻圆心距填进 `circle.spacing_mm`。**这两个数是位姿精度的根**：填错时位置整体按比例偏，而且不报错。同时确认三个圆在画面里的像素半径不低于 2px——太小则相对误差被放大。
 2. **量三个区域**：在标注图上读出 1、2、3 号区域的圆心与半径（像素），填进 `turntable.regions`。缺省值是按现有标注图量的：1 号 (770,644)、2 号 (495,231)、3 号 (997,205)，半径 85。**换镜头、换相机高度、换分辨率都要重量**——区域是画面上的固定圆。
 3. **标颜色表**：对着真实物料逐色取样，填 `color.hsv_table`。六个色号是 1 红、2 黄、3 蓝、4 绿、5 黑、6 浅蓝。注意三点：红色在色相环上跨 0，要给两段；蓝与浅蓝的分界按实测放在色相 103/104（藏青 105~116、青蓝 92~103）；黄色物料有亮面与米色两种，饱和度下限要放低。
-4. **标帧差门限**：让转盘转起来再停下，用 `--debug-task turntable --port 8765` 在网页上看画面与终端，把 `turntable.motion_on` / `motion_off` 调到「转着明显高于、停着明显低于」的位置。机械臂在画面里动时，把 `turntable.motion_roi` 设成转盘范围。
+4. **标帧差门限**：让转盘转起来再停下，运行 `python -m src.main` 后在 `web.port` 的网页上看画面并对照 `logs/` 里记录的实测帧差，把 `turntable.motion_on` / `motion_off` 调到「转着明显高于、停着明显低于」的位置。机械臂在画面里动时，把 `turntable.motion_roi` 设成转盘范围。
 5. **量转盘停机时长**：据此确认 `timing.turntable_timeout_s` 是否盖得住「一整圈加一次停留」——请求到达时转盘若已经停着，要等下一次停止。缺省 12s，现场要实测。
 6. **标相机（任务 3 必做，否则一直答不出位姿）**，两条命令按用途选：
 
@@ -414,8 +288,8 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
    ```
 
    两者的 `mm_x, mm_y` 都是**电机坐标系里的位置**（x 沿车头、y 朝车身外，mm）。注意 `calibrate_measure.py` 只覆盖 `scale_mm_per_px` 与 `focal_px`，文件里原有的 `rot_deg`/`tx_mm`/`ty_mm` 会保留下来。工具打印每点残差，**>10mm 说明点配对错了或单位不是 mm**，别急着上车。标完把 `camera_calib_file` 指向这个文件——任务 3 没有外参就永远答不出位姿，而程序不会因为缺外参而拒绝启动，现场很难分辨是「没标定」还是「没看到东西」。任务 2 不受这一条影响。
-7. **调检出参数**：配 `--port 8765` 开网页调试流，比只看日志快得多——改 `config/default.yaml` 里的 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大）后重启程序，网页上会立刻显示每个圆的半径与圈数（面板两行 `target r=[…] …` 就是当前值）。想不用等电控就反复看某一条任务，配上 `--debug-task align`（或 `scan` / `turntable`），它会自己一轮一轮地跑并在终端打印结果。
-8. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；改 `color.min_area` 后重启，网页上会立刻多出/少掉色块圈，左上角面板给出三个区域此刻的色号与圆内占比。用 `--debug-task turntable` 可以把任务 2 单独拎出来反复跑，看它到底判成什么颜色、几秒判出来。
+7. **调检出参数**：网页调试流（`web.port`）比只看日志快得多——改 `config/default.yaml` 里的 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大）后重启程序，网页上会立刻显示每个圆的半径与圈数（面板两行 `target r=[…] …` 就是当前值）。
+8. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；改 `color.min_area` 后重启，网页上会立刻多出/少掉色块圈，左上角面板给出三个区域此刻的色号与圆内占比。
 9. **扫码相机**：`camera.qr_index` 指向花雀广角相机索引；把 WeChatQRCode 的 4 个模型文件放好，`camera.qr_model_dir` 指向该目录——**留空会退化成 OpenCV 内建缺省模型，远距离小码识读率明显下降**。
 
 ## 7. 赛后日志复盘
@@ -426,46 +300,44 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 python tools/replay_log.py logs/run_xxx.jsonl
 ```
 
-逐行打印 `t state event` 摘要。值得盯的事件：
+逐行打印 `t state event` 摘要（`state` 来自 `fsm_state` 字段）。每行 JSONL 同时包含可读 `msg` 与结构化字段；成功与失败路径都记录实测值和配置门限。值得盯的事件（`event` 字段）：
 
 | 事件 | 含义 |
 |---|---|
-| `RESULT` | 回了一帧结果（任务码、状态码、`echo_seq`） |
-| `RESULT_RESEND` | 同一个请求又来了，原样重发上次的答案 |
-| `DUPLICATE_WHILE_BUSY` | 同一个请求在**还在处理时**又来了。出现得多说明电控重发间隔比视觉处理时间短，但不影响结果——计时没有被重置 |
-| `PICK_COLORS` | 判出转盘刚刚停止，三个区域都认出了颜色 |
-| `TURNTABLE_INCOMPLETE` | 转盘停稳了，但有区域空着或认不出颜色（事件里写着是几号区域） |
-| `TURNTABLE_TIMEOUT` / `SCAN_TIMEOUT` | 等到上限也没测到，回了 `ST_NOT_READY` |
-| `POSE` | 三圆位姿解算完成（x、y、yaw、质量档、实测尺度） |
-| `POSE_FAIL` | 位姿解算失败，事件里写明卡在哪一步（不足 3 个圆 / 尺度对不上 / 间距对不上） |
-| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 请求里的 h 填了 0，或外参里没有 `focal_px` |
-| `PLAN_REJECTED` | 二维码读到了但内容不自洽，拒绝下发计划 |
-| `PLAN_UNUSABLE` | 计划内容自洽但校验字节标了「不可用」，拒绝下发 |
-| `BAD_REQUEST` / `PROTOCOL_MISMATCH` | 收到不合法请求；连续 5 个就进安全停止 |
+| `STARTUP_CONFIG` / `CALIB_LOADED` / `CALIB_MISSING` / `CALIB_INVALID` | 启动生效参数、外参加载或缺失警告 |
+| `WEB_STREAM_START` / `WEB_STREAM_DISABLED` / `WEB_STREAM_FAILED` | 网页调试流实际地址/参数或未开启原因 |
+| `REQUEST` / `RESULT_SENT` / `RESULT_RESEND` | 收到请求、回结果（任务码、状态码、`echo_seq`、长度、十六进制正文）、重发上次答案 |
+| `DUPLICATE_WHILE_BUSY` | 同一个请求在**还在处理时**又来了；日志带已等待时间与超时门限 |
+| `TRANSITION` / `BAD_REQUEST` / `PROTOCOL_MISMATCH` | 状态迁移、不合法请求（实际/期望长度、累计次数与上限）、连续不合法进入安全停止 |
+| `QR_RESULT` / `QR_SCAN_WAIT` / `SCAN_TIMEOUT` | 扫码结果、等待进度、超时（耗时、超时门限、尝试次数、`found`/`text`、模型目录与检测器来源） |
+| `PLAN` / `PLAN_REJECTED` / `PLAN_UNUSABLE` | 计划装配成功、内容不合法、自检没过 |
+| `TURNTABLE_FRAME` | 转盘每帧实测帧差、各区域颜色/占比/第二名/连通块质心、判定与实际门限 |
+| `PICK_COLORS` / `TURNTABLE_INCOMPLETE` / `TURNTABLE_TIMEOUT` | 停稳三色齐全、停稳但区域缺失/认不出、超时（含实测值与门限） |
+| `POSE_OK` / `POSE_FAIL` | 三圆位姿成功/失败，含 `l`/`h`/`focal_px`、实测/门限、`x/y/yaw`、质量档、各步 trace |
+| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 请求里的 h 填 0，或外参里没有 `focal_px` |
+| `FINAL_STATE` / `INTERRUPTED` / `FATAL` | 退出汇总、Ctrl-C、相机/串口致命错误 |
 
 ## 8. 工程结构
 
 ```
 config/            # default.yaml（全部参数）+ camera_calib*.yaml（相机外参）
-src/algorithms/    # ① 纯函数层：qr_parse/qr_decode/color_detect/ring_detect/turntable/
+src/algorithms/    # ① 纯函数层：qr_parse/qr_decode/color_detect/ring_detect/（包）turntable/
                    #    circle_pose（三圆位姿）/geometry
-src/devices/       # ② 设备层：camera（USB/Video/ImageFolder/多摄）、vision（感知管线）、
-                   #    debugview（PreviewData 与画图函数，不弹窗口）、webstream（--port 网页调试流）、
-                   #    selfdrive（自驱调试链路）、sim_scene、link
-src/core/          # ③ 调度层：crc、protocol（帧编解码与任务码）、taskplan（二维码语义）、fsm（状态机）
-src/main.py        # ④ 入口：--mode live|replay|sim、--port、--debug-task
-frontend/          # ⑤ 网页调试界面（零构建零依赖，只依赖 docs/debug-stream-v1.md）
-tests/             # pytest：算法单测 + 协议/文档对账 + 端到端（sim 与合成图 live 链路）
+src/devices/       # ② 设备层：camera（USB 相机 + 双目复用/失败即退出）、vision（感知管线）、
+                   #    preview（PreviewData/DebugView，不弹窗口）、overlay_draw、debugview（兼容导出）、
+                   #    webstream + webwire/websocket/webclient（网页调试流）、link（串口）
+src/core/          # ③ 调度层：crc、protocol（帧编解码与任务码）、taskplan（二维码语义）、
+                   #    workers（任务作业）、telemetry（结构化日志）、labels、fsm（状态机）
+src/config.py      # ④ 类型化配置加载与校验
+src/main.py        # ⑤ 唯一入口（无命令行参数）：硬件装配、调试流、主循环、退出码
+frontend/          # ⑥ 网页调试界面（零构建零依赖，只依赖 docs/debug-stream.md）
 tools/             # calibrate_measure.py 量尺标定（scale + focal_px）、
                    # calibrate_camera.py 成对点外参拟合、replay_log.py 日志复盘
-docs/              # protocol-v2.4.0.md（电控冻结文档；v2.3.0/v2.2.0/v2.1.0/v2.0.0 保留作历史）
-                   # + architecture.md（mermaid 架构图：分层、调用链、位姿解算、数据类型、叠加图数据流）
-                   # + v2.4.0-comm-demo.html（通信全过程演示）
-                   # + arm-comm-demo.html / arm-motion-demo.html（V2.1.0 几何演示，含作废提示）
-                   # + superpowers/specs 设计文档
+docs/              # protocol.md（电控冻结协议）、debug-stream.md（网页调试流格式）、
+                   # deploy-jetson.md（Jetson 部署说明）
 ```
 
-两条硬性规则：算法层纯函数化（合成数据即可验证精度、不依赖真车）；MockMcu 是一等公民（电控代码就绪前即可跑通全链路，联调仅切换 `serial.port` 配置）。
+两条硬性规则：算法层纯函数化（合成数据即可验证精度、不依赖真车）；相机与串口是必须的硬件路径（打开/读取失败即报错并非零退出，不提供模拟兜底）。
 
 `src/algorithms/circle_pose.py` 只算「三个圆 → body 的 (x, y) 与 yaw」，`src/algorithms/turntable.py` 只判「转盘是不是刚刚停下、三个区域各是什么颜色」。旧的单圆对准 `arm.py` 已随 V2.3.0 删除；更早的 `localize.py`、`fieldmap.py` 与场地图配置在 V2.2.0 就已删除。
 
@@ -473,13 +345,11 @@ docs/              # protocol-v2.4.0.md（电控冻结文档；v2.3.0/v2.2.0/v2.
 
 - **相机外参要标定，但缺了也能启动**：缺 `camera_calib_file` 时程序照常跑起来。此时 **任务 3（三圆位姿）一律回 `ST_NOT_READY`**——它要靠 `focal_px` 预测圆的像素半径并校验尺度，没有它就认不出那三个圆；**不会**静默拿 1.0mm/px 或旧的固定尺度去算——那样像素当毫米发出去会让电控把车开歪，而且不报错。任务 2 不受影响：三个区域是画面上的固定圆，整条路都在像素域。标定只需量尺子（两点即可），不需要棋盘格与相机内参。
 - **任务 3 的请求必须带相机高度 h**：视觉靠它预测圆的像素半径并校验尺度。h 填 0 视同「没量到」，视觉回 `ST_NOT_READY` 而不是拿旧值顶替。任务 2 的请求没有 h 字段，也不需要——但**取料时的相机高度变了，区域坐标就要重量**，因为区域是按画面像素量的。
-- **圆的真实尺寸尚未实测**：`circle.r_mm`（缺省 60mm）、`circle.spacing_mm`（缺省 200mm）、`circle.diff_x/diff_y/diff_z`（缺省全 0）目前都是占位值。**圆半径与间距是位姿精度的根**，填错会让 x、y 整体按比例偏；`diff_*` 填错会让 body 原点的位置整体偏移。这些必须在场地实测后替换。`turntable.regions` 不是占位值，是按现有标注图量出来的，但换镜头或换高度后同样要重量。
+- **圆的真实尺寸需现场核实**：当前 `config/default.yaml` 里 `circle.r_mm` 为 47.5mm、`circle.spacing_mm` 为 150mm、`circle.diff_x/diff_y/diff_z` 为 0，必须在场地实测后核对。**圆半径与间距是位姿精度的根**，填错会让 x、y 整体按比例偏；`diff_*` 填错会让 body 原点的位置整体偏移。`turntable.regions` 是按现有标注图量出来的，但换镜头或换高度后同样要重量。
 - **转盘颜色只在三段现场录像上验证过**：每次停稳三个区域都有物料，判出的三个颜色与画面一致；没有在真机（20ms 一帧）上跑过。两个已知风险：一是 `motion_on` / `motion_off` 按 5 帧/秒的录像量，真机必须重新标定；二是录像里已经出现过漏判——停稳期间画面别处在动，帧差 1.0~1.4 高于 `motion_off` 的 1.0，那一次停止就没被判出来（表现为等到超时回 `ST_NOT_READY`）。现场用 `turntable.motion_roi` 把帧差限定在转盘范围，或把门限调到停稳时的帧差之上。
 - **颜色表按现有素材标定**：`color.hsv_table` 的数值来自 `meta/` 里三段录像，换光照、换相机设置都要重调。素材里没出现过黑色物料，5 号色的区间是按经验写的，没有实测依据。
-- **未在 Jetson 上复测**：目标机当时不可用，本地 Windows 全绿（379 项）不等于目标机全绿。下次可连时先跑 `pytest -q` 与 `--mode sim`。
-- **网页调试流只在本地验证过**：`--port` 的 WebSocket 服务端、网页前端都在 Windows 本机跑通（真实浏览器验过握手、画面、数值与事件），Jetson 上未复测。本地不依赖任何 GUI：没有窗口也就不挑 OpenCV 有没有 GUI 后端。
-- **自驱调试不接串口、结果只在终端打印**：`--debug-task` 模式下视觉不发任何串口帧，接了电控也收不到结果——它只用于现场调参与验证识别，不是联调手段。要联调就按正常模式跑，让电控真的发请求。
-- **相机读取为同步单线程**：`CameraSource.read()` + 检测在 `fsm.step` 内联执行，未做相机线程→帧队列。慢帧期间取帧间隔会顺延，转盘停止判定的实际帧率低于 `frame_interval_ms` 的名义值。
-- **结构化 JSONL 日志尚未接线**：`setup_logging()` 已装配 handler，但业务代码仍只往 `log_events` 里记事件，`logs/*.jsonl` 目前是空文件——复盘工具读它只能读到空。
-- **三圆位姿只在合成场景里验证过**：三个圆的检出、半径过滤、共线与间距校验、yaw 解算都在 `SimScene` 与单测里跑通，**没有在真实靶纸上试过**。真实工况的两个已知风险：标定的 `focal_px` 若偏了，半径过滤会先把三个圆筛掉（表现为「没认齐」），或者被尺度校验拦下；三个圆若被反光切断某圈，`min_rings` 与 `radius_tol` 需要现场调。
+- **未在 Jetson 上复测**：目标机当时不可用，本地验证不等于目标机可用。当前仓库也没有现成 `tests/` 测试套件可跑；重构后只做了编译/导入、启动失败路径、FSM 协议级（与重构前实现逐字节对比）以及调试流协议级冒烟，未在真实相机 + 串口上做联调。
+- **网页调试流只在本地验证过**：WebSocket 服务端与网页前端在 Windows 本机做过冒烟，Jetson 上未复测，也未在真实浏览器里重跑全流程。本地不依赖任何 GUI：没有窗口也就不挑 OpenCV 有没有 GUI 后端。
+- **相机读取为同步单线程**：`CameraFactory` 产出的相机 `read()` + 检测在 `fsm.step` 内联执行，未做相机线程→帧队列。慢帧期间取帧间隔会顺延，转盘停止判定的实际帧率低于 `frame_interval_ms` 的名义值。
+- **三圆位姿尚未在真实靶纸上复测**：三个圆的半径过滤、共线与间距校验、yaw 解算只有算法层验证，**没有在真实靶纸上试过**。真实工况的两个已知风险：标定的 `focal_px` 若偏了，半径过滤会先把三个圆筛掉（表现为「没认齐」），或者被尺度校验拦下；三个圆若被反光切断某圈，`min_rings` 与 `radius_tol` 需要现场调。
 - **转盘颜色与位姿不能同时做**：一次只处理一条请求，新请求会丢掉还没完成的旧作业。电控要连续问两件事必须等前一条答完。

@@ -1,9 +1,9 @@
-// 在原始画面上按 frame 消息里的坐标画标记。与视觉端 OpenCV 窗口的画法保持一致：
+// 在原始画面上按 frame 消息里的坐标画标记：
 // 圆靶青色细圈、主圆绿色粗圈、区域按认出的颜色、二维码黄框。
 
-// 色号 → 画图颜色。与视觉端 debugview.BLOB_COLORS 一致（那边是 BGR，这里是 RGB）。
-// hello.labels.colors 里的 hex 是物料名称的颜色；这里另备一份，因为「没认出颜色」
-// 的区域在视觉端画成灰色，而 0 号色恰好也是灰的。
+// 色号 → 画图颜色，与 hello.labels.colors 里的 hex 配色约定一致（视觉端定义是 BGR，
+// 这里是 RGB）。这里另备一份作为 hello 尚未到达时的缺省；「没认出颜色」的区域画灰色，
+// 而 0 号色恰好也是灰的。
 const COLOR_RGB = { 1: "#f03c3c", 2: "#fac83c", 3: "#7878fa", 4: "#3cdc3c",
                     5: "#c8c8c8", 6: "#3ce6e6" };
 const CYAN = "#3cc8e6";
@@ -39,7 +39,7 @@ export function drawFrame(ctx, frame, rect, image) {
   } else {
     ctx.fillStyle = "#262626";
     ctx.fillRect(0, 0, w, h);
-    // 没有画面时画网格，方便估像素距离——与视觉端 sim 模式的底图一致
+    // 没有画面时画网格，方便估像素距离
     ctx.strokeStyle = "rgba(80,80,80,0.8)";
     ctx.lineWidth = 1;
     ctx.beginPath();

@@ -224,6 +224,31 @@ class TurntableJudge:
             return Verdict(INCOMPLETE, missing=missing)
         return Verdict(OK, colors=tuple(r.color for r in self._snapshot))
 
+    def describe_frame(self, frame, verdict=None):
+        """Actual values next to configured thresholds, for tuning logs."""
+        p = self.presence
+        if isinstance(p, FractionPresence):
+            presence = ("fraction min_fraction=%.3f max_runner_up=%.3f"
+                        % (p.min_fraction, p.max_runner_up))
+        elif isinstance(p, ContainmentPresence):
+            presence = "containment min_inside_ratio=%.3f" % p.min_inside_ratio
+        else:
+            presence = "centroid"
+        still_s = (0.0 if self._still_since is None
+                   else max(0.0, float(frame.t) - self._still_since))
+        regions_txt = " ".join(
+            "R%d:color=%d frac=%.3f runner_up=%d/%.3f inside=%.3f"
+            % (r.index, r.color, r.fraction, r.runner_up,
+               r.runner_up_fraction, r.inside_ratio)
+            for r in frame.readings)
+        state = "wait" if verdict is None else verdict.state
+        return ("turntable t=%.2f motion=%.3f [motion_on=%.3f motion_off=%.3f] "
+                "seen_motion=%s still_s=%.2f [hold_s=%.2f] presence=%s "
+                "regions=[%s] verdict=%s"
+                % (frame.t, frame.motion, self.motion_on, self.motion_off,
+                   self._seen_motion, still_s, self.hold_s, presence,
+                   regions_txt, state))
+
 
 def make_judge(cfg, regions):
     """按配置造一个判定器。``regions`` 是 ``RegionSpec`` 序列。"""

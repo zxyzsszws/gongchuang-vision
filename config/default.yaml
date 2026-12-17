@@ -1,56 +1,23 @@
-mode: sim
+# 单一正常运行模式：相机 + 串口按需应答；调试画面通过 web.port 推送给 frontend/。
 camera:
-  main_index: "meta/circle location1.mp4"          # 主摄（主圆识别、转盘颜色）
-  qr_index: 0            # 扫码相机（花雀广角）；与 main_index 相同则复用主摄
-  qr_model_dir: ""       # WeChatQRCode 4 个模型所在目录；留空=OpenCV 内建缺省（辨识率低）
+  main_index: 0              # 主摄 USB 索引
+  qr_index: 0                # 扫码相机索引；与 main_index 相同则复用主摄
+  qr_model_dir: ""           # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
   width: 1600
   height: 1300
-  fps: 30
-serial: {port: COM3, baudrate: 115200}
 
-# sim 模式的合成场景参数
-#   jitter_px:            合成观测的高斯抖动（标准差，像素）
-#   turntable_omega01:    转盘角速度，0.1°/s（600 = 60°/s，即 6s 一圈）
-#   turntable_stop_after_s: 多少秒之后转盘停住；留空 = 一直转
-sim:
-  jitter_px: 0.3
-  turntable_omega01: 600
-  turntable_stop_after_s: 1.5
+serial:
+  port: COM3
+  baudrate: 115200
 
-# 时序参数（与 docs/protocol-v2.4.0.md 表 1-12 一一对应）
-#   frame_interval_ms:  等条件时多久取一帧（转盘停止判定、扫码重试）
-#   scan_timeout_s:     一次扫码请求最长等多久，超时回「没准备好」
-#   turntable_timeout_s: 一次转盘颜色请求最长等多久。要盖住「一整圈 + 一次停留」——
-#                        请求到达时转盘若已经停着，那一次停止不算，要等下一次
-#   max_bad_requests:   连续收到多少个不合法请求就进入安全停止
+# 时序阈值
 timing:
   frame_interval_ms: 20
   scan_timeout_s: 3
   turntable_timeout_s: 12
   max_bad_requests: 5
 
-# 主圆检测（同心圆靶）—— 链式流水线，只有「虚线环」这一条路径
-#   search_radius: 半径搜索范围（像素），须覆盖最小圈到最外圈
-#   min_rings: 至少几圈才认作一个靶（单个孤立的圆无法与杂散圆区分）
-#   roi: 取框。所有步骤之前裁一次，后续全部在框内做，结果再按偏移加回整图坐标。
-#        null = 用整幅图（缺省）。要填就写 {rect: [x, y, w, h], relative: true, min_px: 32}：
-#        relative=true 时 rect 是 0~1 的比例；min_px 是边长下限，小于它就退回整图。
-#        现场量好再填——不填也不会把相机画面裁掉一块。
-#   gaussian_ksize / gaussian_sigma: 二值化之前的高斯模糊，压纸面纹理与噪点；
-#        核 <=1 就是不模糊。sigma 填 0 = 由核大小自动推
-#   open_ksize / open_iter: findContours 之前的开运算，去掉孤立小白点与毛刺；
-#        **核太大会擦掉虚线短划**，调大之前先看叠加图
-#   threshold_block / threshold_c: 自适应阈值的块大小（必须是奇数）与常数
-#   min_dark: 一圈上「暗」的占比下限。真环 0.8~1.0，纸面纹理堆出来的假峰 0.44~0.58
-#   min_drop: 环两侧 ±2~6px 必须是白的，谷要比峰低这么多。挡住成片的白点纹理
-#   arc_min_area / arc_max_area: 短弧的面积范围。太小是噪点，太大是长条 / 大块背景
-#   arc_min_aspect / arc_max_len: 短弧至少多细长、最长多少。圆点没有可靠方向，
-#           长直边（机器外壳、纸边）的法向不指向任何圆心
-#   seed_top / seed_sep_px: 法向投票取几个峰值当候选圆心，峰值之间至少隔多远
-#   profile_angle / profile_bands: 沿圆周采样多少个角度、半径方向上取几条线
-#   vote_blur / peak_rel: 票数图的模糊核；只看「最大票数的这个倍数」以上再排序取峰
-#   refine_step / refine_rounds / refine_top_k: 圆心爬山（步长、轮数、评分取前几强）
-#   profile_margin / ring_merge_px: 剖面认环时峰值两侧看多远、相邻两峰差多少算同一圈
+# 主圆检测（同心圆靶，虚线环链式流水线）
 target:
   search_radius: [10, 120]
   min_rings: 3
@@ -79,20 +46,7 @@ target:
   profile_margin: 7
   ring_merge_px: 3.0
 
-# 三圆位姿（任务码 3）。三个共线、等距、等半径的圆构成 circle sys：
-#   原点 = 中间圆圆心；X 指向 yaw≈0 时画面左侧那个圆；Y 垂直于连线；Z 垂直地面朝上。
-#   四个坐标系（camera / machine / body / circle）朝向完全相同：
-#   X = 相机画面水平向左，Y = 相机画面垂直向下，Z = 垂直地面朝上。
-#   r_mm:            三个圆最外圈的实际半径（mm）。赛前实测，填错 x、y 整体按比例偏
-#   spacing_mm:      相邻两个圆的圆心距（mm），左-中与中-右相同
-#   radius_tol:      半径过滤容差 thr：预测像素半径 rpx = f·r / H，检出圆的半径必须落在
-#                    [(1-thr)·rpx, (1+thr)·rpx] 内，否则舍去
-#   spacing_tol:     相邻间距与配置值的相对容差；超出即认为不是这三个圆
-#   collinear_tol_px: 中间圆到两侧连线的最大距离（像素）
-#   scale_tol:       实测尺度 r/rpx 与 H/f 的相对差上限，超出说明 h 或 focal_px 填错
-#   diff_x/diff_y/diff_z: machine 原点（臂转轴）相对 body 原点的偏移，方向同上
-#                    （X 画面左、Y 画面下、Z 朝上）。body 原点在地面上，所以相机离地
-#                    高度 H = 请求里的 h + diff_z
+# 三圆位姿（任务码 3）
 circle:
   r_mm: 47.5
   spacing_mm: 150.0
@@ -104,33 +58,7 @@ circle:
   diff_y: 0.0
   diff_z: 0.0
 
-# 转盘三个区域（任务码 2）
-#   regions: 1、2、3 号区域在**画面**里的圆心与半径（像素，1600×1300）。
-#            相机悬停时画面不动，所以区域是固定的；转盘停下时三个区域各有一个物料。
-#            缺省值是按标注图量出来的，现场换镜头或换高度后要重量。
-#   presence: 到位判据，三选一——现场哪种稳用哪种
-#             fraction    = 圆内主导色占比够高且第二名几乎没有（缺省，最宽松）
-#             containment = 该色最大连通块整个落在圆里（要求区域比物料大）
-#             centroid    = 该色最大连通块的质心落在圆里
-#   min_fraction / max_runner_up: fraction 判据的两个门限。
-#            实测停稳时圆内占比：红 0.84、绿 0.56、蓝（在取料座里被白色卡座挡住
-#            一部分）0.28~0.54，第二名都是 0.00~0.01。占比下限不能高于 0.25。
-#   min_inside_ratio: containment 判据的门限
-#   motion_on / motion_off: 帧差门限。高于 motion_on 算「在转」，低于 motion_off
-#            才开始计静止时间；两者之间是回差，帧差在门限附近抖动时不会反复横跳。
-#            **必须现场标定**。现有数值是按 meta/ 里三段 5 帧/秒的录像量的，
-#            真机 20ms 取一帧时转着与停着的帧差都会小得多。
-#            录像里量到的整幅帧差：转着 3.0~8.0（color detect1）、2.2~2.6
-#            （detect2/3）；停着 0.4~1.4。三段录像的差别已经这么大，说明这两个
-#            门限跟相机设置、曝光都有关，不能照抄。
-#   hold_s:  静止要保持多久才算真的停了。只用来确认，读数取静止段第一帧，
-#            所以调大它不会让「刚刚停止」变成「停了一会儿」
-#   motion_roi: 帧差只看这一块 [x1, y1, x2, y2]（留空 = 整幅画面）。
-#            机械臂在画面里晃动时，把它设成转盘范围更稳：1 号区域在取料座里，
-#            机械臂取料会伸进去，那一块的帧差不能算转盘在转。
-#            按现在的区域坐标，转盘上两块物料的范围是 [375, 85, 1117, 351]；
-#            只看这一块时录像里转着的帧差约 8~14、停着约 0.7~1.1，
-#            门限要跟着改成 motion_on≈4 / motion_off≈2。
+# 转盘三个区域（任务码 2，像素域）
 turntable:
   regions:
     - {index: 1, center: [770, 644], radius: 85}
@@ -145,15 +73,7 @@ turntable:
   hold_s: 0.1
   motion_roi: null
 
-# 物料颜色分割（转盘三个区域的颜色识别用）
-#   色号与赛题一致：1 红、2 黄、3 蓝、4 绿、5 黑、6 浅蓝（OpenCV 色相 0~180）
-#   每一项可以给多段区间：红色在色相环上跨 0，物料的红又偏洋红（实测 165~179），
-#   所以 1 号色是两段。数值是按 meta/ 里的三段现场录像量的，换光照要重调。
-#   3 蓝与 6 浅蓝的分界在色相 103/104：实测藏青（3 号）色相 105~116、饱和度 210，
-#   青蓝（6 号）色相 92~103、饱和度 240，两簇中间 103~105 几乎没有像素。
-#   2 黄的饱和度下限放得低：黄色物料有两种表面，亮黄饱和度 200 左右，米黄色的
-#   只有 100 左右（实测 47~133），两者都算 2 号。
-#   亮度下限放得比较低：物料在取料座里被挡住一部分，实测亮度只有 45~110。
+# 物料颜色分割（1 红 2 黄 3 蓝 4 绿 5 黑 6 浅蓝，OpenCV H 0~180）
 color:
   min_area: 800
   hsv_table:
@@ -164,44 +84,13 @@ color:
     5: [[0, 0, 0], [180, 70, 70]]
     6: [[85, 70, 60], [103, 255, 255]]
 
-# 相机外参（像素 → 车身毫米）。live/replay 建议提供：
-#   任务 2（转盘颜色）用它把色块像素换成毫米——转盘上没有已知尺寸物，尺度只能来自这里；
-#   任务 3（三圆位姿）靠 focal_px 预测圆的像素半径并校验尺度，缺了认不出那三个圆。
-# 生成：python tools/calibrate_measure.py --camera 0 --known-mm 120 --height 600 \
-#         --out config/camera_calib.yaml
-#    （量尺标定，会同时写 scale_mm_per_px 与 focal_px；
-#      需要旋转/平移这类完整外参时才用 python tools/calibrate_camera.py）
 camera_calib_file: config/camera_calib.example.yaml
 log_dir: logs
-# make_camera 工厂输入：replay 指向视频文件或图片目录；sim 供 ImageFolder 循环回放
-replay_path: tests/fixtures/imgs
-sim_images: tests/fixtures/imgs
 
-# 网页调试流（只读，不弹 OpenCV 窗口，见 docs/debug-stream-v1.md）
-#   port:      填了端口号就把它开在这个端口上（命令行 --port 优先），
-#              浏览器打开 frontend/index.html 并填 host:port 就能看到画面与调试信息。
-#              缺省 null = 不开；不需要显示器，目标机上也能用
-#   host:      监听哪个网卡。缺省 0.0.0.0 = 所有网卡（同一局域网的电脑都能看）；
-#              只想本机看就填 127.0.0.1
-#   interval_ms: 推给网页的刷新间隔。太低会拖慢主循环，太高看不清转盘在动
-#   jpeg_quality / max_width: 推给网页的图片压缩质量（0~100）与最长边上限（像素）。
-#              画面大、网络慢时调小它们
-debug_view:
-  interval_ms: 100
-  port: null
+# 网页调试流（frontend/ 连接这个端口显示画面）
+web:
+  port: 8765
   host: "0.0.0.0"
+  interval_ms: 100
   jpeg_quality: 80
   max_width: 1280
-
-# 自驱调试（命令行 --debug-task scan|turntable|align）：视觉自己反复发这一条请求，
-# 不等电控、也不打开串口，一直重复到 Ctrl-C 或 --max-seconds。参数命令行优先。
-#   repeat_interval_s: 收到结果后隔几秒再发下一条（0 = 立刻）
-#   align_l_mm / align_alpha_deg: 任务 3 请求里要带的臂状态（伸出长度、yaw）
-#   camera_height_mm: 任务 3 请求里要带的相机离地高度。**必须填当前真实高度**——
-#                     量不到主圆外圈时视觉靠它按 h / focal_px 换算尺度，
-#                     填错 d 会整体按比例偏，而且不报错
-debug_task:
-  repeat_interval_s: 1.0
-  align_l_mm: 600.0
-  align_alpha_deg: 0.0
-  camera_height_mm: 380.0

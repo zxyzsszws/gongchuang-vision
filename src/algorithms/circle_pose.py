@@ -64,8 +64,8 @@ body 原点是 ``diff``。所以相机相对 body 原点（body 口径）是：
 ## 过程可见
 
 解算的每一步都记在 ``CirclePose.trace`` 里（检出 → 半径过滤 → 尺度校验 →
-挑三圆 → 消歧 → 换算），``format_trace`` 把它写成人能读的多行文本。
-``--trace`` 打开时终端逐步打印，叠加图按 ``judged`` 把留下的圆画绿、舍去的画红，
+挑三圆 → 消歧 → 换算），``format_trace`` 把它写成人能读的多行文本，运行日志也
+直接记录这些实测值与配置阈值。叠加图按 ``judged`` 把留下的圆画绿、舍去的画红，
 并画出 circle sys 的 O / X / Y 与算出的 body 原点。**记录过程不改变任何判定**：
 trace 只是把已有的中间量留下来，不参与任何分支。
 """
@@ -282,9 +282,10 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
                           "" if kept else "  ← " + why)
            for t, kept, why in judged[:MAX_LISTED_COMBOS]])
     if len(cands) < 3:
-        print(trace)
         return fail(ST_NOT_READY, f"半径合格的圆只有 {len(cands)} 个，不足 3 个",
-                    rpx_pred=round(rpx_pred, 3), seen=len(targets))
+                    rpx_pred=round(rpx_pred, 3), seen=len(targets),
+                    rpx_lo=round(lo, 3), rpx_hi=round(hi, 3),
+                    radius_tol=radius_tol)
 
     if len(cands) > MAX_CANDIDATES:
         # 噪声圆太多：只留半径最接近预测值的那些，避免组合数爆炸
@@ -305,7 +306,9 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
         return fail(ST_NOT_READY,
                     f"实测尺度 {k_meas:.4f} 与 高度/焦距 {k_height:.4f} "
                     f"相差 {scale_err:.1%}，h 或 focal_px 填错了",
-                    k_meas=round(k_meas, 4), k_height=round(k_height, 4))
+                    k_meas=round(k_meas, 4), k_height=round(k_height, 4),
+                    scale_err=round(scale_err, 4), scale_tol=scale_tol,
+                    rpx_pred=round(rpx_pred, 3))
 
     spacing_px = float(spacing_mm) / k_meas
     picked, rejected = _select_triple(cands, spacing_px, float(spacing_tol),
@@ -322,8 +325,20 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
     if picked is None:
         return fail(ST_UNSOLVABLE,
                     f"没有一组三圆同时满足共线与间距 {spacing_mm}mm",
-                    spacing_px=round(spacing_px, 2), candidates=len(cands))
+                    spacing_px=round(spacing_px, 2), candidates=len(cands),
+                    spacing_tol=spacing_tol,
+                    collinear_tol_px=collinear_tol_px,
+                    rejected=[why for _trio, why in rejected[:MAX_LISTED_COMBOS]])
     a, mid, b, score = picked
+    ax, ay = a.center
+    bx, by = b.center
+    mx, my = mid.center
+    adj_a = math.hypot(ax - mx, ay - my)
+    adj_b = math.hypot(bx - mx, by - my)
+    outer = math.hypot(bx - ax, by - ay)
+    base = outer
+    collinear_off = (abs((bx - ax) * (ay - my) - (ax - mx) * (by - ay)) / base
+                     if base > 1e-9 else 0.0)
 
     # 圆心取三圆平均？不行——中间圆才是原点，两侧只用来定方向。
     origin = (float(mid.center[0]), float(mid.center[1]))
@@ -373,10 +388,20 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
     return CirclePose(
         x_mm=x_mm, y_mm=y_mm, yaw_deg=yaw, status=ST_OK, grade=GRADE_GOOD,
         origin_px=origin, mm_per_px=k_meas, cam_in_circle=cam,
-        detail={"score": round(score, 4), "k_height": round(k_height, 4),
-                "scale_err": round(scale_err, 4),
-                "rpx_pred": round(rpx_pred, 3),
-                "spacing_px": round(spacing_px, 2)},
+        detail={
+            "score": round(score, 4), "k_height": round(k_height, 4),
+            "k_meas": round(k_meas, 4),
+            "scale_err": round(scale_err, 4), "scale_tol": scale_tol,
+            "rpx_pred": round(rpx_pred, 3),
+            "rpx_lo": round(lo, 3), "rpx_hi": round(hi, 3),
+            "spacing_px": round(spacing_px, 2),
+            "spacing_adj_a_px": round(adj_a, 2),
+            "spacing_adj_b_px": round(adj_b, 2),
+            "spacing_outer_px": round(outer, 2),
+            "spacing_tol": spacing_tol,
+            "collinear_off_px": round(collinear_off, 2),
+            "collinear_tol_px": collinear_tol_px,
+        },
         trace=tuple(trace), judged=tuple(judged), body_px=body_px)
 
 

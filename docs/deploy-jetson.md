@@ -39,24 +39,15 @@ python3 -m pip install --user "pytest>=7,<9"
 
 ```bash
 cd /home/uav/gongchuang-vision
-
-python3 -m pytest -q                 # 在任意 cwd 下均可
-python3 -m src.main --mode sim --max-seconds 40
+python3 -m src.main
 ```
 
-实测结果（2026-10-31，协议还是 v0.1 时期的旧命令集）：
-- pytest 8.4.2：**85 passed**（项目根与 `/tmp` 两种 cwd 均通过）
-- pytest 6.2.5：**85 passed**（仅 `pythonpath` 选项警告，已由 conftest 兜底）
-- `--mode sim`：`IDLE → … → DONE`，两次 `CAL_APPLIED`，退出码 0
+程序没有命令行参数，启动后读取 `config/default.yaml`；相机与串口任一不可用会直接报错并非零退出。重构后本地只做了编译/导入/启动失败路径与调试流冒烟，**当前仓库没有 `tests/` 测试套件**；目标机当时不可用，**尚未在 Jetson 上复测**。
 
-> **⚠ 待复测（协议 v2.2.0）**：串口帧格式仍为 `A5 | data_length(2B) | seq | CRC8 |
-> cmd_id(2B) | data | CRC16`，但命令集已按 `docs/protocol-v2.2.0.md` 换成
+> **待复测**：串口帧格式为 `A5 | data_length(2B) | seq | CRC8 |
+> cmd_id(2B) | data | CRC16`，命令集按 `docs/protocol.md` 为
 > **完全按需应答**：只剩 `0x0010`（请求）与 `0x0011`（结果）两条命令，用任务码
-> 区分扫码（1）、转盘取料点颜色（2）、车身位姿（3）。取消全部周期上报与心跳、
-> 取消 done、取消位姿纠正，`0x0005` 区域提示已删。状态机只剩 `SERVICE`/`SAFESTOP`。
-> 本地 Windows 全量测试 **256 passed**，`--mode sim` 可跑通扫码 → 问颜色 → 问对准。
-> 目标机当时不可用，**尚未在 Jetson 上复测**；下次可连时先跑
-> `python3 -m pytest -q` 与 `--mode sim` 确认，再谈串口联调。
+> 区分扫码（1）、转盘取料点颜色（2）、车身位姿（3）。状态机只剩 `SERVICE`/`SAFESTOP`。
 
 ## 4. 尚未完成（上赛场前必须做）
 
@@ -66,16 +57,16 @@ python3 -m src.main --mode sim --max-seconds 40
    https://github.com/WeChatCV/opencv_3rdparty/tree/wechat_qrcode 下载
    `detect.prototxt` / `detect.caffemodel` / `sr.prototxt` / `sr.caffemodel`，
    放到项目内（如 `models/wechat_qr/`），并设置 `camera.qr_model_dir`。
-2. **无相机设备**：`/dev/video*` 当前为空（未插相机），`live` 模式无法验证。
-3. **相机外参未标定**：`camera_calib_file` 指向的仍是示例文件（`config/camera_calib.example.yaml`）。
-   带示例外参启动不会报错，但任务 2（转盘颜色）与任务 3 的兜底尺度会按示例值算出
-   **大小错的**结果，比不带外参更难发现——不带外参时任务 2 至少会明确回
-   `ST_NOT_READY`，任务 3 则靠主圆外圈自量尺度、不受影响。
-   现场需按 README §6 用 `tools/calibrate_camera.py` 实测标定，并确认
+2. **无相机设备**：`/dev/video*` 当前为空（未插相机），无法验证真实相机链路（相机是必需硬件，缺失时程序会快速失败）。
+3. **相机外参未标定**：`camera_calib_file` 指向的仍是示例文件（`config/camera_calib.example.yaml`），
+   里面的 `scale_mm_per_px` / `focal_px` 只是占位值。带示例外参启动不会报错，但任务 3
+   （三圆位姿）会按错误的 `focal_px` 预测像素半径并校验尺度，结果不可信；把
+   `camera_calib_file` 设为空或指向缺失/无效文件时程序会警告，任务 3 一律回 `ST_NOT_READY`。
+   任务 2（转盘三区域颜色）是像素域的，不受外参影响。现场需按 README §6 用
+   `tools/calibrate_measure.py`（或 `calibrate_camera.py`）实测标定，并确认
    `camera_calib_file` 指向新文件。
 4. **串口未接**：`serial.port` 默认 `COM3`（Windows 命名），Linux 下应为
-   `/dev/ttyTHS1` 或 `/dev/ttyUSB0` 之类，需按实际主控连接确认。**协议 v2.2.0 把
-   分工改为「视觉按需测量、电控全权规划与控制」**，联调前须把
-   `docs/protocol-v2.2.0.md` 交电控组按新命令集实现，更早的 `AA 55 … xor 0D` 格式不再兼容。
+   `/dev/ttyTHS1` 或 `/dev/ttyUSB0` 之类，需按实际主控连接确认。联调以
+   `docs/protocol.md` 为准；更早的 `AA 55 … xor 0D` 格式不再兼容。
 5. **反向隧道未使用**：机器可直连 PyPI（已配 USTC 镜像），
    `ssh -R 7890:127.0.0.1:7897` 在本场景非必需。

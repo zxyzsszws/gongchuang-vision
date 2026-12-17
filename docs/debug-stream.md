@@ -2,9 +2,9 @@
 
 视觉进程把运行时的画面与调试信息推到一个端口上，任何按本文件实现的网页都能显示。
 前端（`frontend/`）**只依赖本文件**，不引用项目的任何代码、配置或路径；本文件改了，
-两端一起改。`tests/test_webstream.py` 会把实现实际发出的字段与本文逐项对账。
+两端一起改。
 
-它与串口协议（`protocol-v2.4.0.md`）无关：电控那边的约定一个字节都不受影响。
+它与串口协议（`protocol.md`）无关：电控那边的约定一个字节都不受影响。
 
 ## 1. 边界
 
@@ -55,8 +55,6 @@ WebSocket 上有两种帧：
   "type": "hello",
   "protocol": "vision-debug-stream",
   "version": 1,
-  "mode": "live",
-  "focus": 2,
   "interval_ms": 100,
   "labels": {
     "colors": {
@@ -74,11 +72,9 @@ WebSocket 上有两种帧：
 |---|---|---|
 | `protocol` | string | 固定为 `vision-debug-stream` |
 | `version` | int | 本文件的版本号，现为 `1` |
-| `mode` | string | `sim` / `live` / `replay` |
-| `focus` | int 或 null | `1`/`2`/`3` 表示只调这一条任务（其余任务的检出不跑、不画）；`null` 表示三条都调 |
 | `interval_ms` | int | `frame` 的推送间隔 |
 | `labels.colors` | 对象 | 键是色号的字符串形式。`hex` 是画这个颜色用的颜色（`#rrggbb`） |
-| `labels.tasks` | 对象 | 键是任务码的字符串形式；`id` 是命令行用的名字 |
+| `labels.tasks` | 对象 | 键是任务码的字符串形式；`id` 是任务的英文标识（`scan`/`turntable`/`align`） |
 | `labels.statuses` | 对象 | 结果帧状态码的中文名 |
 | `config` | object | 视觉当前加载的全部参数，同 `config` 消息 |
 
@@ -92,9 +88,6 @@ WebSocket 上有两种帧：
   "seq": 12,
   "t": 3.42,
   "fps": 9.8,
-  "mode": "live",
-  "focus": 2,
-  "source": "main",
   "has_image": true,
   "note": null,
   "frame_size": [1600, 1300],
@@ -120,11 +113,8 @@ WebSocket 上有两种帧：
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `seq` | int | 帧序号，从 1 起递增，到 2³²−1 后回绕。与这一帧图片二进制帧头里的 `seq` 相同 |
-| `t` | int/float | 视觉主循环时钟（秒）。`sim` 下是虚拟时钟，可能比真实时间快 |
+| `t` | int/float | 视觉主循环时钟（秒） |
 | `fps` | number | `frame` 的实际推送速率，不是相机的帧率 |
-| `mode` | string | 同 `hello` |
-| `focus` | int 或 null | 同 `hello` |
-| `source` | string | 画面来自哪一路：`main` 主摄、`qr` 扫码相机、`sim` 合成场景（没有图片） |
 | `has_image` | bool | 为 `false` 时这一帧没有图片，网页自己画一张底图 |
 | `note` | string 或 null | `has_image` 为 `false` 的原因，例如 `"no frame from camera"` |
 | `frame_size` | `[w, h]` 或 null | 画面尺寸（像素）。**所有坐标都在这个尺寸下**；没有画面时为 `null` |
@@ -152,12 +142,10 @@ WebSocket 上有两种帧：
 | `regions[].still_s` | number 或 null | 已经静止了多久 |
 | `qr` | object | 二维码，见下三行 |
 | `qr.text` | string 或 null | 主流程**最近一次**解码出的文本，不是这一帧的 |
-| `qr.boxes` | [对象] | 这一张画面上检出的二维码 |
+| `qr.boxes` | [对象] | 与 `qr.text` 同一次扫码检出到的二维码框，不是当前预览帧的 |
 | `qr.boxes[].text` | string | 解出的文本；检出了但解不出来时是空串 |
 | `qr.boxes[].points` | `[[x, y], …]` | 四个角点，顺时针或逆时针 |
 | `pose` | 对象或 null | 任务 3 **最近一次**解算的结果，见下；还没解过就是 `null` |
-
-`focus` 不是对应任务时，对应的列表是空的：例如 `focus` 为 `2` 时 `targets`、`blobs`、`qr.boxes` 都为空，因为这些检出根本不跑。`pose` 不受 `focus` 影响，它表示「最近一次解算」，不代表这一帧。
 
 `pose` 的字段：
 
@@ -210,7 +198,6 @@ WebSocket 上有两种帧：
 | `TURNTABLE_TIMEOUT` | 等不到转盘的下一次停止 | |
 | `POSE` / `POSE_FAIL` | 任务 3 解算成功 / 失败 | 成功时带 `x_mm`、`y_mm`、`yaw_deg` |
 | `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 任务 3 缺少依据，没有解 | |
-| `SELFDRIVE` | 自驱调试（`--debug-task`）的一轮结果 | `task`、`status` |
 
 网页必须容忍表外的 `kind`：照常显示 `text`，类型标签直接写 `kind`。
 
@@ -220,7 +207,7 @@ WebSocket 上有两种帧：
 {"type": "config", "config": {}}
 ```
 
-`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`target`、`turntable`、`color`、`circle`、`timing`、`camera`、`debug_view` 等），值就是那一段的内容。参数在运行中改变时会再发一条（本版本没有改参数的入口，连上时收到的那份就是全部）。
+`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`camera`、`serial`、`timing`、`target`、`circle`、`turntable`、`color`、`web`、`camera_calib_file`、`log_dir`），值就是那一段的内容。参数在运行中改变时会再发一条（本版本没有改参数的入口，连上时收到的那份就是全部）。
 
 ## 5. 二进制帧
 

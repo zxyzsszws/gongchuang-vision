@@ -1,23 +1,13 @@
 """视觉侧的领域数据类型。
 
 视觉只回答三件事：任务计划、转盘三个区域此刻各是什么颜色、车身相对三个圆构成
-的坐标系在哪。因此这里的类型只承载这三件事的输入输出，不再有「三个共线靶 →
-位姿」那一套。
+的坐标系在哪。这里的类型只承载这三件事的输入输出。
 """
 from dataclasses import dataclass
 
 
 class QrFormatError(ValueError):
     pass
-
-
-@dataclass(frozen=True)
-class Pose:
-    """一个位姿（mm / 度）。sim 里表示电控的真值与估计，不参与协议。"""
-
-    x: float
-    y: float
-    heading: float  # deg
 
 
 @dataclass(frozen=True)

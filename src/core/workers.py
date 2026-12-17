@@ -1,0 +1,284 @@
+"""Task execution units used by ``MatchFSM``.
+
+Each task owns its own polling/finalisation logic and logs measured values next
+to the configured thresholds. Protocol framing stays in ``MatchFSM``.
+"""
+import struct
+
+from ..algorithms.circle_pose import (GRADE_BAD, CirclePose, TraceStep,
+                                      solve_circle_pose)
+from ..algorithms.color_detect import region_specs
+from ..algorithms.turntable import INCOMPLETE, OK, make_judge
+from ..algorithms.types import TurntableFrame
+from ..core.protocol import (ST_NOT_READY, TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE)
+from ..core.taskplan import TaskPlanError, build_task_plan, describe
+from ..core.telemetry import log_event
+
+
+class Message:
+    """A validated request: task code + seq + payload (without task byte)."""
+
+    __slots__ = ("task", "seq", "payload")
+
+    def __init__(self, task, seq, payload):
+        self.task, self.seq, self.payload = task, seq, payload
+
+
+class Outcome:
+    """Final result of a task job."""
+
+    __slots__ = ("status", "payload", "event")
+
+    def __init__(self, status, payload=b"", event=None):
+        self.status = status
+        self.payload = payload
+        self.event = event
+
+
+class Job:
+    """A request waiting for a condition (scan retries / turntable stop)."""
+
+    __slots__ = ("msg", "started", "timeout_s", "last_poll", "last_log")
+
+    def __init__(self, msg, started, timeout_s):
+        self.msg = msg
+        self.started = started
+        self.timeout_s = timeout_s
+        self.last_poll = None
+        self.last_log = None
+
+
+class ScanJob(Job):
+    __slots__ = ("_config", "_perceive", "_logger",
+                 "attempts", "last_text", "last_found")
+
+    def __init__(self, msg, started, timeout_s, config, perceive, logger):
+        super().__init__(msg, started, timeout_s)
+        self._config = config
+        self._perceive = perceive
+        self._logger = logger
+        self.attempts = 0
+        self.last_text = None
+        self.last_found = 0
+
+    def poll(self, now):
+        text = self._perceive.qr()
+        self.attempts += 1
+        self.last_text = text
+        self.last_found = int(getattr(self._perceive, "last_qr_found", 0) or 0)
+        elapsed = now - self.started
+        source = getattr(self._perceive, "qr_detector_source", None)
+        model_dir = getattr(self._perceive, "qr_model_dir", "")
+        timeout_s = self.timeout_s
+
+        if text:
+            log_event(self._logger, "QR_RESULT", text=text,
+                      found=self.last_found, model_dir=model_dir,
+                      detector_source=source, elapsed_s=round(elapsed, 3),
+                      timeout_s=timeout_s, attempts=self.attempts)
+            try:
+                plan = build_task_plan(text)
+            except (TaskPlanError, ValueError) as exc:
+                log_event(self._logger, "PLAN_REJECTED", reason=str(exc),
+                          text=text, found=self.last_found,
+                          elapsed_s=round(elapsed, 3), timeout_s=timeout_s)
+                return Outcome(ST_NOT_READY, b"",
+                               ("PLAN_REJECTED", str(exc), now))
+            if not plan.usable:
+                log_event(self._logger, "PLAN_UNUSABLE", plan=describe(plan),
+                          text=text, found=self.last_found,
+                          elapsed_s=round(elapsed, 3), timeout_s=timeout_s)
+                return Outcome(ST_NOT_READY, b"",
+                               ("PLAN_UNUSABLE", describe(plan), now))
+            log_event(self._logger, "PLAN", plan=describe(plan),
+                      status=plan.status, elapsed_s=round(elapsed, 3),
+                      timeout_s=timeout_s, attempts=self.attempts)
+            return Outcome(0, plan.to_bytes(), ("PLAN", describe(plan), now))
+
+        if elapsed >= timeout_s:
+            log_event(self._logger, "SCAN_TIMEOUT",
+                      elapsed_s=round(elapsed, 3), timeout_s=timeout_s,
+                      attempts=self.attempts, last_found=self.last_found,
+                      last_text=self.last_text, model_dir=model_dir,
+                      detector_source=source)
+            return Outcome(ST_NOT_READY, b"", ("SCAN_TIMEOUT", now))
+
+        if self.last_log is None or now - self.last_log >= 0.25:
+            self.last_log = now
+            log_event(self._logger, "QR_SCAN_WAIT",
+                      elapsed_s=round(elapsed, 3), timeout_s=timeout_s,
+                      attempts=self.attempts, found=self.last_found,
+                      text=self.last_text, model_dir=model_dir,
+                      detector_source=source)
+        return None
+
+
+class TurntableJob(Job):
+    __slots__ = ("_config", "_perceive", "_logger", "_judge",
+                 "last_frame_desc", "last_motion")
+
+    def __init__(self, msg, started, timeout_s, config, perceive, logger,
+                 judge):
+        super().__init__(msg, started, timeout_s)
+        self._config = config
+        self._perceive = perceive
+        self._logger = logger
+        self._judge = judge
+        self.last_frame_desc = None
+        self.last_motion = None
+        judge.reset()
+
+    def _thresholds(self):
+        t = self._config.turntable
+        return {
+            "motion_on": t.motion_on, "motion_off": t.motion_off,
+            "hold_s": t.hold_s, "presence": t.presence,
+            "min_fraction": t.min_fraction,
+            "max_runner_up": t.max_runner_up,
+            "min_inside_ratio": t.min_inside_ratio,
+            "timeout_s": self.timeout_s,
+        }
+
+    def poll(self, now):
+        got = self._perceive.turntable()
+        if got is not None:
+            readings, motion = got
+            frame = TurntableFrame(t=now, readings=readings, motion=motion)
+            verdict = self._judge.feed(frame)
+            desc = self._judge.describe_frame(frame, verdict)
+            self.last_frame_desc = desc
+            self.last_motion = motion
+            elapsed = now - self.started
+            if (verdict.state != "wait" or self.last_log is None
+                    or now - self.last_log >= 0.25):
+                self.last_log = now
+                log_event(self._logger, "TURNTABLE_FRAME", frame=desc,
+                          motion=motion, threshold=self._thresholds(),
+                          readings=[{
+                              "index": r.index, "color": r.color,
+                              "fraction": r.fraction,
+                              "runner_up": r.runner_up,
+                              "runner_up_fraction": r.runner_up_fraction,
+                              "inside_ratio": r.inside_ratio,
+                              "blob_center": r.blob_center,
+                          } for r in readings],
+                          verdict=verdict.state,
+                          elapsed_s=round(elapsed, 3),
+                          timeout_s=self.timeout_s)
+            if verdict.state == OK:
+                log_event(self._logger, "PICK_COLORS", colors=verdict.colors,
+                          frame=desc, threshold=self._thresholds(),
+                          elapsed_s=round(elapsed, 3),
+                          timeout_s=self.timeout_s)
+                return Outcome(0, bytes(verdict.colors),
+                               ("PICK_COLORS", verdict.colors, now))
+            if verdict.state == INCOMPLETE:
+                log_event(self._logger, "TURNTABLE_INCOMPLETE",
+                          missing=verdict.missing, frame=desc,
+                          threshold=self._thresholds(),
+                          elapsed_s=round(elapsed, 3),
+                          timeout_s=self.timeout_s)
+                return Outcome(ST_NOT_READY, b"",
+                               ("TURNTABLE_INCOMPLETE", verdict.missing, now))
+
+        elapsed = now - self.started
+        if elapsed >= self.timeout_s:
+            log_event(self._logger, "TURNTABLE_TIMEOUT",
+                      elapsed_s=round(elapsed, 3),
+                      timeout_s=self.timeout_s,
+                      seen_motion=self._judge.seen_motion,
+                      last_motion=self.last_motion,
+                      last_frame=self.last_frame_desc,
+                      threshold=self._thresholds())
+            return Outcome(ST_NOT_READY, b"",
+                           ("TURNTABLE_TIMEOUT", now))
+        return None
+
+
+class PoseTask:
+    """Immediate task-3 solver: three collinear circles -> (x, y, yaw)."""
+
+    def __init__(self, config, perceive, logger):
+        self._config = config
+        self._perceive = perceive
+        self._logger = logger
+
+    def run(self, msg, now):
+        l_mm, height_mm = struct.unpack("<HH", msg.payload[:4])
+        circle = self._config.circle
+        diff = circle.diff
+        cam_h = float(height_mm) + diff[2]
+        thresholds = {
+            "r_mm": circle.r_mm, "spacing_mm": circle.spacing_mm,
+            "radius_tol": circle.radius_tol,
+            "spacing_tol": circle.spacing_tol,
+            "collinear_tol_px": circle.collinear_tol_px,
+            "scale_tol": circle.scale_tol, "diff": list(diff),
+        }
+        inputs = {"l_mm": int(l_mm), "h_mm": int(height_mm),
+                  "diff_z": diff[2], "cam_h_mm": cam_h,
+                  "seq": msg.seq}
+
+        if cam_h <= 0.0:
+            log_event(self._logger, "POSE_NO_HEIGHT", **inputs,
+                      threshold=thresholds, status=ST_NOT_READY)
+            return (_no_pose("h 填 0，算不出预测半径"),
+                    ("POSE_NO_HEIGHT", msg.seq, now))
+
+        focal_px = self._perceive.focal_px
+        if not isinstance(focal_px, (int, float)) or float(focal_px) <= 0.0:
+            log_event(self._logger, "POSE_NO_FOCAL", **inputs,
+                      focal_px=focal_px, threshold=thresholds,
+                      status=ST_NOT_READY)
+            return (_no_pose("外参里没有 focal_px，认不出那三个圆"),
+                    ("POSE_NO_FOCAL", msg.seq, now))
+
+        targets = list(self._perceive.targets() or ())
+        frame_size = self._perceive.frame_size()
+        pose = solve_circle_pose(
+            targets, frame_size,
+            r_mm=circle.r_mm, spacing_mm=circle.spacing_mm,
+            focal_px=float(focal_px), camera_height_mm=cam_h,
+            arm_l_mm=float(l_mm), diff=diff,
+            radius_tol=circle.radius_tol,
+            spacing_tol=circle.spacing_tol,
+            collinear_tol_px=circle.collinear_tol_px,
+            scale_tol=circle.scale_tol)
+        inputs["focal_px"] = float(focal_px)
+        trace_lines = [line for step in pose.trace for line in step.lines]
+        actual = {
+            "status": pose.status,
+            "why": pose.detail.get("why", ""),
+            "x_mm": round(pose.x_mm, 2),
+            "y_mm": round(pose.y_mm, 2),
+            "yaw_deg": round(pose.yaw_deg, 3),
+            "mm_per_px": round(pose.mm_per_px, 4),
+            "grade": pose.grade,
+            "detail": pose.detail,
+            "targets": [{
+                "center": [round(float(t.center[0]), 1),
+                           round(float(t.center[1]), 1)],
+                "radius_px": round(float(t.radius_px), 2),
+                "rings": int(t.ring_count),
+            } for t in targets],
+            "trace_lines": trace_lines,
+        }
+        if pose.ok:
+            log_event(self._logger, "POSE_OK", **inputs,
+                      actual=actual, threshold=thresholds)
+            event = ("POSE", round(pose.x_mm, 2), round(pose.y_mm, 2),
+                     round(pose.yaw_deg, 3), pose.grade,
+                     round(pose.mm_per_px, 4), msg.seq, now)
+        else:
+            log_event(self._logger, "POSE_FAIL", **inputs,
+                      actual=actual, threshold=thresholds)
+            event = ("POSE_FAIL", pose.status,
+                     pose.detail.get("why", ""), msg.seq, now)
+        return pose, event
+
+
+def _no_pose(why="没有可用的依据"):
+    return CirclePose(
+        status=ST_NOT_READY, grade=GRADE_BAD,
+        detail={"why": why},
+        trace=(TraceStep("result", False, ("→ ST_NOT_READY：" + why,)),))
