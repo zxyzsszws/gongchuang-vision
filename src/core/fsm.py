@@ -76,24 +76,27 @@ class MatchFSM:
         if want is not None:
             body = body[:want - 3].ljust(want - 3, b"\x00")
         data = bytes((echo_seq & 0xFF, task & 0xFF, status & 0xFF)) + body
-        self.link.send(Frame(self._next_seq(), CMD_RESULT, data))
+        seq = self._next_seq()
+        self.link.send(Frame(seq, CMD_RESULT, data))
         if remember:
             self._done_key = (echo_seq, task, bytes(req_payload))
             self._done_data = data
         self.log_events.append(("RESULT", task, status, echo_seq, now))
         log_event(self.logger, "RESULT_SENT", task=task, status=status,
-                  echo_seq=echo_seq, result_len=len(data),
+                  seq=seq, echo_seq=echo_seq, result_len=len(data),
                   body=data.hex(), t=round(float(now), 3))
         return data
 
     def _resend_last(self, now):
-        self.link.send(Frame(self._next_seq(), CMD_RESULT, self._done_data))
+        seq = self._next_seq()
+        self.link.send(Frame(seq, CMD_RESULT, self._done_data))
         self.resends += 1
         self.log_events.append(("RESULT_RESEND", self._done_key[0], now))
         log_event(self.logger, "RESULT_RESEND",
-                  task=self._done_key[1], echo_seq=self._done_key[0],
+                  task=self._done_key[1], seq=seq,
+                  echo_seq=self._done_key[0],
                   result_len=len(self._done_data), resends=self.resends,
-                  t=round(float(now), 3))
+                  body=self._done_data.hex(), t=round(float(now), 3))
 
     def _goto(self, state, now):
         old = self.state
@@ -136,6 +139,9 @@ class MatchFSM:
     # ---------- request dispatch ----------
 
     def _on_request(self, f, now):
+        log_event(self.logger, "REQUEST_RAW", seq=f.seq,
+                  cmd_id=f.cmd_id, data_len=len(f.data),
+                  data=f.data.hex(), t=round(float(now), 3))
         if not f.data:
             return self._bad(f, "空请求", now)
 

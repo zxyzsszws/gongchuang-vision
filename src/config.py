@@ -1,12 +1,11 @@
 ﻿"""Typed runtime configuration loaded from YAML."""
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import yaml
 
 DEFAULT_CONFIG_PATH = "config/default.yaml"
 _TOP_KEYS = {"camera", "serial", "timing", "target", "circle", "turntable",
-             "color", "camera_calib_file", "log_dir", "web"}
+             "color", "log_dir", "web"}
 
 
 @dataclass(frozen=True)
@@ -44,6 +43,7 @@ class CircleConfig:
     spacing_tol: float
     collinear_tol_px: float
     scale_tol: float
+    focal_px: float | None = 380.0
     diff_x: float = 0.0
     diff_y: float = 0.0
     diff_z: float = 0.0
@@ -102,7 +102,6 @@ class Config:
     turntable: TurntableConfig
     color: ColorConfig
     web: WebConfig
-    camera_calib_file: str | None = None
     log_dir: str = "logs"
     raw: dict = field(default_factory=dict, repr=False)
 
@@ -122,6 +121,8 @@ class Config:
         tur = raw.get("turntable") or {}
         col = raw.get("color") or {}
         web = raw.get("web") or {}
+        focal_raw = cir.get("focal_px", 380.0)
+        focal_px = None if focal_raw is None else float(focal_raw)
         return cls(
             camera=CameraConfig(
                 main_index=cam.get("main_index", 0),
@@ -148,6 +149,7 @@ class Config:
                 spacing_tol=float(cir.get("spacing_tol", 0.10)),
                 collinear_tol_px=float(cir.get("collinear_tol_px", 6.0)),
                 scale_tol=float(cir.get("scale_tol", 0.15)),
+                focal_px=focal_px,
                 diff_x=float(cir.get("diff_x", 0.0)),
                 diff_y=float(cir.get("diff_y", 0.0)),
                 diff_z=float(cir.get("diff_z", 0.0)),
@@ -174,7 +176,6 @@ class Config:
                 jpeg_quality=int(web.get("jpeg_quality", 80)),
                 max_width=int(web.get("max_width", 1280)),
             ),
-            camera_calib_file=raw.get("camera_calib_file"),
             log_dir=str(raw.get("log_dir", "logs")),
             raw=raw,
         )
@@ -194,12 +195,7 @@ class Config:
                 "min_area": self.color.min_area,
                 "hsv_table": {str(k): v for k, v in self.color.hsv_table.items()},
             },
-            "camera_calib_file": self.camera_calib_file,
             "log_dir": self.log_dir,
             "web": asdict(self.web),
         }
         return data
-
-    @property
-    def calib_exists(self):
-        return bool(self.camera_calib_file and Path(self.camera_calib_file).is_file())

@@ -5,8 +5,7 @@ to the configured thresholds. Protocol framing stays in ``MatchFSM``.
 """
 import struct
 
-from ..algorithms.circle_pose import (GRADE_BAD, CirclePose, TraceStep,
-                                      solve_circle_pose)
+from ..algorithms.circle_pose import GRADE_BAD, CirclePose, solve_circle_pose
 from ..algorithms.color_detect import region_specs
 from ..algorithms.turntable import INCOMPLETE, OK, make_judge
 from ..algorithms.types import TurntableFrame
@@ -214,6 +213,7 @@ class PoseTask:
             "spacing_tol": circle.spacing_tol,
             "collinear_tol_px": circle.collinear_tol_px,
             "scale_tol": circle.scale_tol, "diff": list(diff),
+            "focal_px": circle.focal_px,
         }
         inputs = {"l_mm": int(l_mm), "h_mm": int(height_mm),
                   "diff_z": diff[2], "cam_h_mm": cam_h,
@@ -230,7 +230,7 @@ class PoseTask:
             log_event(self._logger, "POSE_NO_FOCAL", **inputs,
                       focal_px=focal_px, threshold=thresholds,
                       status=ST_NOT_READY)
-            return (_no_pose("外参里没有 focal_px，认不出那三个圆"),
+            return (_no_pose("配置里没有 focal_px，认不出那三个圆"),
                     ("POSE_NO_FOCAL", msg.seq, now))
 
         targets = list(self._perceive.targets() or ())
@@ -245,7 +245,6 @@ class PoseTask:
             collinear_tol_px=circle.collinear_tol_px,
             scale_tol=circle.scale_tol)
         inputs["focal_px"] = float(focal_px)
-        trace_lines = [line for step in pose.trace for line in step.lines]
         actual = {
             "status": pose.status,
             "why": pose.detail.get("why", ""),
@@ -254,14 +253,12 @@ class PoseTask:
             "yaw_deg": round(pose.yaw_deg, 3),
             "mm_per_px": round(pose.mm_per_px, 4),
             "grade": pose.grade,
-            "detail": pose.detail,
-            "targets": [{
-                "center": [round(float(t.center[0]), 1),
-                           round(float(t.center[1]), 1)],
-                "radius_px": round(float(t.radius_px), 2),
-                "rings": int(t.ring_count),
-            } for t in targets],
-            "trace_lines": trace_lines,
+            "rpx_pred": pose.detail.get("rpx_pred"),
+            "rpx_mean": pose.detail.get("rpx_mean"),
+            "scale_err": pose.detail.get("scale_err"),
+            "spacing_px": pose.detail.get("spacing_px"),
+            "collinear_off_px": pose.detail.get("collinear_off_px"),
+            "targets": len(targets),
         }
         if pose.ok:
             log_event(self._logger, "POSE_OK", **inputs,
@@ -280,5 +277,4 @@ class PoseTask:
 def _no_pose(why="没有可用的依据"):
     return CirclePose(
         status=ST_NOT_READY, grade=GRADE_BAD,
-        detail={"why": why},
-        trace=(TraceStep("result", False, ("→ ST_NOT_READY：" + why,)),))
+        detail={"why": why})

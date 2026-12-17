@@ -1,13 +1,13 @@
 # 单一正常运行模式：相机 + 串口按需应答；调试画面通过 web.port 推送给 frontend/。
 camera:
-  main_index: 0              # 主摄 USB 索引
-  qr_index: 0                # 扫码相机索引；与 main_index 相同则复用主摄
-  qr_model_dir: ""           # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
+  main_index: "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.3:1.0-video-index0"              # 主摄 USB 索引
+  qr_index: "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.1:1.0-video-index0"                # 扫码相机索引；与 main_index 相同则复用主摄
+  qr_model_dir: ""                                                                            # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
   width: 1600
   height: 1300
 
 serial:
-  port: COM3
+  port: "/dev/uav_acm"
   baudrate: 115200
 
 # 时序阈值
@@ -50,6 +50,7 @@ target:
 circle:
   r_mm: 47.5
   spacing_mm: 150.0
+  focal_px: 380.0             # 焦距换算到像素；任务 3 用 rpx = focal_px·r_mm/相机高度
   radius_tol: 0.15
   spacing_tol: 0.10
   collinear_tol_px: 6.0
@@ -84,7 +85,6 @@ color:
     5: [[0, 0, 0], [180, 70, 70]]
     6: [[85, 70, 60], [103, 255, 255]]
 
-camera_calib_file: config/camera_calib.example.yaml
 log_dir: logs
 
 # 网页调试流（frontend/ 连接这个端口显示画面）

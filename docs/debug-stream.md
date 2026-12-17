@@ -91,7 +91,7 @@ WebSocket 上有两种帧：
   "has_image": true,
   "note": null,
   "frame_size": [1600, 1300],
-  "scale": {"mm_per_px": 0.75, "focal_px": 800.0},
+  "scale": {"mm_per_px": null, "focal_px": 380.0},
   "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0"],
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
@@ -118,9 +118,9 @@ WebSocket 上有两种帧：
 | `has_image` | bool | 为 `false` 时这一帧没有图片，网页自己画一张底图 |
 | `note` | string 或 null | `has_image` 为 `false` 的原因，例如 `"no frame from camera"` |
 | `frame_size` | `[w, h]` 或 null | 画面尺寸（像素）。**所有坐标都在这个尺寸下**；没有画面时为 `null` |
-| `scale` | object | 标定出来的两个尺度，见下两行 |
-| `scale.mm_per_px` | number 或 null | 每个像素多少毫米；没有标定就是 `null` |
-| `scale.focal_px` | number 或 null | 焦距换算到像素；没有标定就是 `null` |
+| `scale` | object | 标定参数，见下两行 |
+| `scale.mm_per_px` | number 或 null | 保留字段：当前运行时不再加载像素→毫米外参，恒为 `null` |
+| `scale.focal_px` | number 或 null | 来自配置 `circle.focal_px`（焦距换算到像素）；未配置或非正就是 `null` |
 | `hud` | [string] | 面板文字，全是 ASCII，网页左上角浮层原样显示 |
 | `targets` | [对象] | 检出的同心圆靶，按外圈半径从大到小 |
 | `targets[].center` | `[x, y]` | 圆心 |
@@ -158,7 +158,8 @@ WebSocket 上有两种帧：
 | `origin_px` | `[x, y]` | 中间那个圆的圆心 |
 | `body_px` | `[x, y]` 或 null | 解出的车身原点在画面里的位置 |
 | `judged` | [对象] | 每个检出圆的去留：`center`、`radius_px`、`kept`（bool）、`why`（string，舍去的原因） |
-| `trace` | [对象] | 解算的每一步：`stage`、`ok`（bool）、`lines`（[string]，中文说明） |
+
+> 本版本起不再发 `trace` 字段（解算过程改为运行日志里的事件与摘要字段）。
 
 ### 4.3 `events`
 
@@ -197,7 +198,7 @@ WebSocket 上有两种帧：
 | `TURNTABLE_INCOMPLETE` | 转盘停稳，但有区域没有物料或认不出 | |
 | `TURNTABLE_TIMEOUT` | 等不到转盘的下一次停止 | |
 | `POSE` / `POSE_FAIL` | 任务 3 解算成功 / 失败 | 成功时带 `x_mm`、`y_mm`、`yaw_deg` |
-| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 任务 3 缺少依据，没有解 | |
+| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 任务 3 缺少依据（h 为 0 或配置里没有合法 `circle.focal_px`），没有解 | |
 
 网页必须容忍表外的 `kind`：照常显示 `text`，类型标签直接写 `kind`。
 
@@ -207,7 +208,7 @@ WebSocket 上有两种帧：
 {"type": "config", "config": {}}
 ```
 
-`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`camera`、`serial`、`timing`、`target`、`circle`、`turntable`、`color`、`web`、`camera_calib_file`、`log_dir`），值就是那一段的内容。参数在运行中改变时会再发一条（本版本没有改参数的入口，连上时收到的那份就是全部）。
+`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`camera`、`serial`、`timing`、`target`、`circle`、`turntable`、`color`、`web`、`log_dir`），值就是那一段的内容。参数在运行中改变时会再发一条（本版本没有改参数的入口，连上时收到的那份就是全部）。
 
 ## 5. 二进制帧
 

@@ -215,8 +215,8 @@ function renderTables(frame) {
     ["推送速率", num(frame?.fps, 1, " 帧/秒")],
     ["时钟", num(frame?.t, 2, " 秒")],
     ["画面尺寸", frame?.frame_size ? frame.frame_size.join(" × ") : "-"],
-    ["每像素", frame ? na(frame.scale.mm_per_px === null ? null
-      : num(frame.scale.mm_per_px, 3, " 毫米"), "没有标定") : "-"],
+    ["焦距", frame ? na(frame.scale.focal_px === null ? null
+      : num(frame.scale.focal_px, 1, " 像素"), "未配置") : "-"],
   );
 
   const regions = frame?.regions || [];

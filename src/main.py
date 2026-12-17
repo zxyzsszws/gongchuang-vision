@@ -37,37 +37,12 @@ class Application:
     def start(self):
         self.cam = CameraFactory(self.cfg).create()
         self.link = SerialLink(self.cfg.serial.port, self.cfg.serial.baudrate)
-        calib = self._load_calibration()
-        self.perceive = VisionPerceive(self.cam, self.cfg, calib=calib)
+        self.perceive = VisionPerceive(self.cam, self.cfg)
         self.fsm = MatchFSM(self.cfg, self.link, self.perceive)
         self.stream = self._start_web_stream()
         self.view = DebugView(self.cfg)
         if self.stream is not None:
             self.view.attach_sink(self.stream.push)
-
-    def _load_calibration(self):
-        path = self.cfg.camera_calib_file
-        if not path or not self.cfg.calib_exists:
-            print("[警告] 没有可用相机外参：任务 3（三圆位姿）将一律回 ST_NOT_READY。"
-                  "请按 README §6 标定并设置 camera_calib_file。"
-                  "任务 2（转盘三区域颜色）是像素域的，不受影响。")
-            log_event(self.logger, "CALIB_MISSING",
-                      path=path, exists=self.cfg.calib_exists,
-                      task3_status="ST_NOT_READY")
-            return None
-        from .algorithms.geometry import load_camera_calib
-
-        try:
-            calib = load_camera_calib(path)
-        except Exception as exc:
-            print("[警告] 相机外参加载失败（%s）：%s" % (path, exc))
-            log_event(self.logger, "CALIB_INVALID", path=path, error=str(exc),
-                      task3_status="ST_NOT_READY")
-            return None
-        scale = getattr(getattr(calib, "image_to_robot", None), "scale", None)
-        log_event(self.logger, "CALIB_LOADED", path=path, scale_mm_per_px=scale,
-                  focal_px=calib.focal_px)
-        return calib
 
     def _start_web_stream(self):
         web = self.cfg.web

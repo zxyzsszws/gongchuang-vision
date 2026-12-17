@@ -1,50 +1,44 @@
-"""量尺标定：在画面上量一段已知长度，得出 scale 与 focal_px。
+"""量尺标定：在画面上量一段已知长度，算出任务 3 的 focal_px。
 
-和 `tools/calibrate_camera.py` 的分工：
-- `calibrate_camera.py` 由**成对实测坐标**拟合完整外参（含旋转与平移），要你事先
-  量出标定点在电机坐标系里的位置；
-- 本工具只解决「**一个像素是多长**」：在画面上量一段已知长度（主圆外圈、
-  物料直径、直尺），点两下就算出 scale，再按当时的相机高度换出 focal_px。
+在画面上点一段已知长度的两个端点（主圆外圈、物料直径、直尺都行），按当时
+实际量得的像素距离与相机离地高度换出焦距：
 
-为什么需要 focal_px：尺度与相机离地高度成正比（`mm/px = 高度 ÷ focal_px`），
-升降一动，标定时那个固定的 `scale_mm_per_px` 就不再成立。协议里任务码 3 的请求
-带相机高度，视觉用固定的 focal_px 现算尺度，才能跟上升降。
+    focal_px = 高度(mm) ÷ 尺度(mm/px)
+
+尺度与相机离地高度成正比（``mm/px = 高度 ÷ focal_px``），升降一动，固定
+尺度就不再成立；``focal_px`` 只跟镜头与分辨率有关，标定一次长期有效。
+协议里任务码 3 的请求带相机高度，视觉用 ``config/default.yaml`` 里的
+``circle.focal_px`` 现算尺度，才能跟上升降。
 
 用法（对着相机量主圆外圈，外圈实测直径 120mm，当时相机离地 600mm）：
 
-    python tools/calibrate_measure.py --camera 0 \
-        --known-mm 120 --height 600 \
-        --out config/camera_calib.yaml
+    python tools/calibrate_measure.py --camera 0 \\
+        --known-mm 120 --height 600
 
 对着已有图片量（现场没相机时可用录像截帧）：
 
-    python tools/calibrate_measure.py --image frame.png --known-mm 120 --height 600 \
-        --out config/camera_calib.yaml
+    python tools/calibrate_measure.py --image frame.png --known-mm 120 --height 600
 
 非交互（CI 或已有像素坐标）：
 
-    python tools/calibrate_measure.py --image frame.png --known-mm 120 --height 600 \
-        --from-points 200,240,320,240 --out config/camera_calib.yaml
+    python tools/calibrate_measure.py --image frame.png --known-mm 120 --height 600 \\
+        --from-points 200,240,320,240
 
 操作：窗口里依次点参考长度的**两个端点**，按任意键确认。
 加 `--sample-hsv N` 再点 N 下物料色块（输出 `color.hsv_table` 建议值）。
 
-任务 2 的三个区域不用这个工具量：它们是画面上的固定圆，直接在标注图上读像素
-坐标与半径，填进 `turntable.regions`。
-
-两点的连线方向不影响结果：这里只用**两点距离**，不需要旋转角。`rot_deg` 会保留
-输出文件里已有的值（当前协议不参与计算），没有则填 180。
+工具会打印算出的 ``focal_px``，请把它填进 ``config/default.yaml`` 的
+``circle.focal_px``。任务 2 的三个区域不用这个工具量：它们是画面上的固定圆，
+直接在标注图上读像素坐标与半径，填进 ``turntable.regions``。
 
 注意：`--height` 必须填**量这一段长度时**相机离地高度。填错会让 focal_px 整体
-按比例错，届时任务码 3 在外圈量不到时给出的 d 就会按比例偏——而且不会报错。
+按比例错，届时任务码 3 的尺度校验和半径过滤都会受影响。
 """
 import argparse
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-import yaml  # noqa: E402
 
 
 # ---------- 纯计算（可单测，不碰 I/O） ----------
@@ -100,42 +94,6 @@ def hsv_advice(h, s, v, h_margin=8, sv_lo_margin=40, sv_hi_margin=0):
     return ([h_lo, s_lo, v_lo], [h_hi, 255, 255])
 
 
-# ---------- 输出 yaml ----------
-
-def write_calib(path, scale_mm_per_px, focal_px=None, rot_deg=None,
-                tx_mm=None, ty_mm=None):
-    """写出外参 yaml；**保留文件里已有的其余字段**。
-
-    只覆盖这次量到的量（scale、focal_px）与显式给出的项。原文件里的 `rot_deg` /
-    `tx_mm` / `ty_mm` 若存在且没有显式给新值，就原样留下——它们可能是用
-    `calibrate_camera.py` 多点拟合出来的，不该被一次量尺冲掉。
-    """
-    raw = {}
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f) or {}
-
-    old = raw.get("image_to_robot") or {}
-    section = {
-        "scale_mm_per_px": float(scale_mm_per_px),
-        "rot_deg": float(rot_deg if rot_deg is not None
-                         else old.get("rot_deg", 180.0)),
-        "tx_mm": float(tx_mm if tx_mm is not None else old.get("tx_mm", 0.0)),
-        "ty_mm": float(ty_mm if ty_mm is not None else old.get("ty_mm", 0.0)),
-    }
-    raw["image_to_robot"] = section
-    if focal_px is not None:
-        raw["focal_px"] = float(focal_px)
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("# 相机外参：tools/calibrate_measure.py 量尺标定生成\n")
-        f.write("#   focal_px 用于任务 3 的兜底尺度（mm/px = 相机高度 ÷ focal_px）；\n")
-        f.write("#   scale_mm_per_px 是量这一段时的尺度，只给调试叠加图用，任务 2 不依赖它。\n")
-        yaml.safe_dump(raw, f, allow_unicode=True, sort_keys=False,
-                       default_flow_style=False)
-    return raw
-
-
 # ---------- 取帧 ----------
 
 def _source(args):
@@ -163,7 +121,7 @@ def _source(args):
     if not cap.isOpened():
         raise SystemExit(f"打不开相机 {args.camera}")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height_px)
 
     def grab():
         # 连取几帧：刚打开的相机前几帧常常是黑的（自动曝光还没稳定）
@@ -238,22 +196,19 @@ def _to_points(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="量尺标定：在画面上量已知长度，得出 scale 与 focal_px")
+        description="量尺标定：在画面上量已知长度，算出任务 3 的 focal_px")
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--camera", help="相机索引（如 0）")
     src.add_argument("--image", help="单张图片")
     src.add_argument("--folder", help="图片目录（取第一张）")
     ap.add_argument("--known-mm", type=float, required=True,
                     help="参考物的实际长度（mm），例如主圆外圈直径 120")
-    ap.add_argument("--height", type=float,
-                    help="量这段长度时相机离地高度（mm）。给了才写 focal_px")
-    ap.add_argument("--out", required=True, help="输出 yaml 路径")
+    ap.add_argument("--height", type=float, required=True,
+                    help="量这段长度时相机离地高度（mm）")
     ap.add_argument("--from-points",
                     help="非交互：x1,y1,x2,y2（参考长度的两个端点像素坐标）")
     ap.add_argument("--sample-hsv", type=int, default=0, metavar="N",
                     help="量完后再点 N 下物料色块，输出 color.hsv_table 建议值")
-    ap.add_argument("--rot-deg", type=float, default=None,
-                    help="写进 yaml 的 rot_deg；省略则保留文件原值或 180")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height-px", dest="height_px", type=int, default=480,
                     help="相机分辨率高（仅 --camera 模式）")
@@ -288,26 +243,15 @@ def main(argv=None):
         raise SystemExit(str(e))
 
     print(f"像素距离 {span:.2f}px 对应 {args.known_mm:g}mm")
-    print(f"scale_mm_per_px = {scale:.6g}")
+    print(f"尺度 scale_mm_per_px = {scale:.6g}")
 
-    focal = None
-    if args.height:
-        try:
-            focal = focal_px_from(args.height, scale)
-        except ValueError as e:
-            raise SystemExit(str(e))
-        print(f"focal_px = {args.height:g} / {scale:.6g} = {focal:.6g}")
-        print("  以后换高度 h 时，尺度按 h / focal_px 自动变化，不必重标")
-    else:
-        print("未给 --height：只写 scale，不写 focal_px。")
-        print("  这样任务码 3 在外圈量不到时就没有后备尺度，会回 ST_NOT_READY。")
-
-    raw = write_calib(args.out, scale, focal, rot_deg=args.rot_deg)
-    print(f"已写入 {args.out}：image_to_robot.scale_mm_per_px = "
-          f"{raw['image_to_robot']['scale_mm_per_px']:.6g}")
-    if "homography" in raw:
-        print("  注意：文件里同时有 homography，load_camera_calib 会优先用它，"
-              "本次写的 scale 不会生效。", file=sys.stderr)
+    try:
+        focal = focal_px_from(args.height, scale)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    print(f"focal_px = {args.height:g} / {scale:.6g} = {focal:.6g}")
+    print(f"请把 focal_px: {focal:.6g} 填进 config/default.yaml 的 circle 段。")
+    print("  以后换高度 h 时，尺度按 h / focal_px 自动变化，不必重标")
 
     if args.sample_hsv:
         if args.from_points:

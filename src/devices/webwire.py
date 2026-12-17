@@ -97,16 +97,13 @@ def _pose_entry(pose):
                "radius_px": finite(getattr(t, "radius_px", None)),
                "kept": bool(kept), "why": why if isinstance(why, str) else ""}
               for t, kept, why in getattr(pose, "judged", ()) or ()]
-    trace = [{"stage": str(step.stage), "ok": bool(step.ok),
-              "lines": [s for s in step.lines if isinstance(s, str)]}
-             for step in getattr(pose, "trace", ()) or ()]
     return {"ok": bool(getattr(pose, "ok", False)) and pose.status == ST_OK,
             "status": int(pose.status), "grade": int(pose.grade),
             "x_mm": finite(pose.x_mm), "y_mm": finite(pose.y_mm),
             "yaw_deg": finite(pose.yaw_deg), "mm_per_px": finite(pose.mm_per_px),
             "origin_px": pair(getattr(pose, "origin_px", None)),
             "body_px": pair(getattr(pose, "body_px", None)),
-            "judged": judged, "trace": trace}
+            "judged": judged}
 
 
 def build_frame(data, seq, t, fps):
@@ -136,7 +133,7 @@ def build_frame(data, seq, t, fps):
         "has_image": has_image,
         "note": note if not has_image else None,
         "frame_size": [w, h] if (w and h and has_image) else None,
-        "scale": {"mm_per_px": finite(data.mm_per_px),
+        "scale": {"mm_per_px": None,
                   "focal_px": finite(data.focal_px)},
         "hud": [s for s in data.hud if isinstance(s, str)],
         "targets": [_target_entry(target, data.main is not None
@@ -219,7 +216,7 @@ def event_entry(entry):
         text = "三圆位姿没有解：请求里的相机高度 h 为 0"
     elif kind == "POSE_NO_FOCAL":
         extra = {"task": 3, "status": 1}
-        text = "三圆位姿没有解：外参里没有 focal_px"
+        text = "三圆位姿没有解：配置里没有 focal_px"
     else:
         text = " ".join(str(v) for v in entry[:-1]) if tail is not None else str(entry)
     return kind, extra, text, tail

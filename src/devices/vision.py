@@ -12,6 +12,7 @@ The perception layer only answers on demand; it never publishes anything by itse
 draws on the source frame; the frontend draws markers on top of a copy, and the
 offline overlay helpers also work on copies.
 """
+import math
 import time
 
 import cv2
@@ -29,10 +30,9 @@ OVERLAY_STILL_PX = 1.0
 class VisionPerceive:
     """Frame access, detection caches and task-facing measurement methods."""
 
-    def __init__(self, cam, config, calib=None):
+    def __init__(self, cam, config):
         self._cam = cam
         self._config = config
-        self._calib = calib
         self._qr_detector = QrDetector(config.camera.qr_model_dir)
         self._target_cfg = config.target
         self._hsv_table = config.color.hsv_table
@@ -101,19 +101,14 @@ class VisionPerceive:
         return self._regions
 
     @property
-    def mm_per_px(self):
-        if self._calib is None:
-            return None
-        scale = getattr(self._calib.image_to_robot, "scale", None)
-        if scale is None or float(scale) <= 0:
-            return None
-        return float(scale)
-
-    @property
     def focal_px(self):
-        if self._calib is None:
+        value = self._config.circle.focal_px
+        if value is None:
             return None
-        return getattr(self._calib, "focal_px", None)
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            return None
+        return value
 
     def frame_size(self):
         img = self._read()
@@ -138,7 +133,7 @@ class VisionPerceive:
             return None
         w, h = self.frame_size()
         return pick_main(obs, (w / 2.0, h / 2.0),
-                         min_rings=int(self._target_cfg.get("min_rings", 2)))
+                         min_rings=int(self._target_cfg.get("min_rings", 3)))
 
     # ---------- FSM task entries ----------
 

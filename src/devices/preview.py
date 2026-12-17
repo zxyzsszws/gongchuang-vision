@@ -21,7 +21,6 @@ class PreviewData:
     blobs_px: tuple = ()
     regions: tuple = ()
     readings: tuple = ()
-    mm_per_px: float | None = None
     focal_px: float | None = None
     frame_size: tuple = (0, 0)
     qr_text: str | None = None
@@ -50,21 +49,14 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     lines.append("%dx%d  fps=%.1f" % (w, h, fps))
 
     focal = "-" if data.focal_px is None else "%.1f" % data.focal_px
-    if data.mm_per_px:
-        lines.append("mm/px=%.3f  focal_px=%s" % (data.mm_per_px, focal))
-    else:
-        lines.append("mm/px=- (no calib)  focal_px=%s" % focal)
+    lines.append("focal_px=%s" % focal)
 
     m = data.main
     if m is not None:
         cx, cy = w / 2.0, h / 2.0
         dx, dy = m.center[0] - cx, -(m.center[1] - cy)
-        text = "MAIN r=%.1fpx n=%d off=(%+.1f,%+.1f)px" % (
-            m.radius_px, m.ring_count, dx, dy)
-        if data.mm_per_px:
-            text += " (%+.0f,%+.0f)mm" % (dx * data.mm_per_px,
-                                          dy * data.mm_per_px)
-        lines.append(text)
+        lines.append("MAIN r=%.1fpx n=%d off=(%+.1f,%+.1f)px" % (
+            m.radius_px, m.ring_count, dx, dy))
     else:
         lines.append("MAIN none  targets=%d" % len(data.targets))
 
@@ -103,7 +95,6 @@ def data_from_perceive(perceive, config, fsm=None, fps=0.0):
         blobs_px=tuple(blobs_px),
         regions=tuple(perceive.regions or ()),
         readings=tuple(perceive.last_readings or ()),
-        mm_per_px=perceive.mm_per_px,
         focal_px=perceive.focal_px,
         frame_size=(w, h),
         qr_text=perceive.last_qr_text,

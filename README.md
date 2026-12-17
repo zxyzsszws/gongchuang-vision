@@ -23,11 +23,7 @@
 
 ## 2. 运行测试
 
-```powershell
-.venv\Scripts\python.exe -m pytest -q
-```
-
-`pytest.ini` 已设 `pythonpath=.`、`testpaths=tests`，在仓库根目录运行即可。**当前仓库未包含 `tests/` 目录**（`tests/fixtures/imgs/` 也在 `.gitignore` 中被忽略），运行前需先补充测试；不要假定仓库里存在现成测试套件。
+`.venv\Scripts\python.exe -m pytest -q` 在仓库根目录运行（`pytest.ini` 已设 `pythonpath=.`、`testpaths=tests`）。**当前仓库未包含 `tests/` 目录**（`tests/fixtures/imgs/` 也在 `.gitignore` 中被忽略），运行前需先补充测试；不要假定仓库里存在现成测试套件。
 
 > Windows 注意：若 `python` 是 Microsoft Store 的占位符，命令会静默失败（退出码 1、无输出）。请直接写 `.venv\Scripts\python.exe`。
 
@@ -41,7 +37,7 @@ python -m src.main
 
 启动时读取 `config/default.yaml`，在终端打印生效配置并写入 `logs/run_*.jsonl`。**相机与串口都是必需的**：任一打不开、连不上或在运行中读取/写入失败，程序打印错误并以非零退出码退出（没有模拟/回放兜底路径）。运行到 `Ctrl-C` 是正常退出；进入 `SAFESTOP` 时退出码为 1。
 
-装配链路：`CameraFactory`（`camera.main_index` 主摄 + `camera.qr_index` 扫码，二者相同则复用）→ `VisionPerceive` → `MatchFSM` ← `SerialLink`（`serial.port`/`baudrate`）。`camera_calib_file` 缺失或无效时只打印警告并记录日志，程序照常启动，但任务 3 一律回 `ST_NOT_READY`；任务 2 是像素域的，不受影响。
+装配链路：`CameraFactory`（`camera.main_index` 主摄 + `camera.qr_index` 扫码，二者相同则复用）→ `VisionPerceive` → `MatchFSM` ← `SerialLink`（`serial.port`/`baudrate`）。任务 3（三圆位姿）依赖 `circle.focal_px`；该值缺失或不合法时程序照常启动，但任务 3 一律回 `ST_NOT_READY`。任务 2 是像素域的，不受影响。
 
 视觉单元是应答方，不判断比赛何时结束，因此没有「完成」这个终态。
 
@@ -63,13 +59,13 @@ python -m src.main
 |---|---|---|
 | 画面中心十字 | 白 | 光轴落点。像素偏移全部相对它算 |
 | 每个同心圆靶 | 青细圈 + `T r=60 n=4` | 圈数 `n` 低于 `target.min_rings` 的不算靶 |
-| 离光轴最近的那个 | 绿粗圈 + 十字 + 从光轴指过去的箭头 | 标签给半径、圈数、像素偏移与毫米偏移。它只是**参考**，不再是任务 3 的依据 |
+| 离光轴最近的那个 | 绿粗圈 + 十字 + 从光轴指过去的箭头 | 标签给半径、圈数、像素偏移。它只是**参考**，不再是任务 3 的依据 |
 | 任务 2 的三个区域 | 按认出的颜色上色 + `R1 c4 0.85` | 圆心与半径来自 `turntable.regions`；标签是区域号、此刻认出的色号与圆内占比。没认出颜色的区域画成灰圈 `R1 -` |
 | 色块 | 按色号上色 + `c4` | `color_detect` 的原始输出，只作参考；任务 2 的颜色以区域读数为准 |
 | 二维码 | 黄框 + `QR1 123+456…` | 来自主流程最近一次扫码检出（与 `qr.text` 同一帧，不是当前预览帧）；检出了却解不出来时标 `QR1 (not decoded)` |
 | 区域下方的运动行 | 与区域同色 `move 3.4px  still 1.25s` | 每个区域**这一帧相对上一张叠加图帧**动了多少像素、已经静止了多久。量不出来写 `-`，不拿 0 充数 |
 
-左上角面板给出 `mm/px`、`focal_px`、离光轴最近那个圆的偏移、三个区域此刻的读数（`regions R1:c4/0.85 …`）、当前检出参数，以及 FSM 的三条任务计数与 `bad`/`resend`。没有外参时 `mm/px` 会显式显示为 `-`，不会假装成 1.0。
+左上角面板给出 `focal_px`（来自 `circle.focal_px`，未配置时显示 `-`）、离光轴最近那个圆的偏移、三个区域此刻的读数（`regions R1:c4/0.85 …`）、当前检出参数，以及 FSM 的三条任务计数与 `bad`/`resend`。
 
 **每个区域旁边写的是这一帧的实际值**，不是配置里的门限：
 
@@ -173,7 +169,7 @@ CropROI | GaussianBlur | AdaptiveThreshold | MorphOpen
 
 电控把臂悬停好之后发请求（只有 1 字节任务码），视觉连续取帧，等转盘**下一次停止**才回帧，这段等待最长到 `timing.turntable_timeout_s`（缺省 12 秒）。停止判定完全由视觉看画面完成，电控**不需要也不应该**告知「现在已经停了」。
 
-三个区域是画在**画面**上的固定圆（`turntable.regions`：1 号 (770,644)、2 号 (495,231)、3 号 (997,205)，半径 85px，按标注图量出）。取料时相机悬停不动，所以「1 号区域」永远是画面里同一个圆，与相机离地多高无关——**任务 2 整条路都在像素域，不需要相机外参**。
+三个区域是画在**画面**上的固定圆（`turntable.regions`：1 号 (770,644)、2 号 (495,231)、3 号 (997,205)，半径 85px，按标注图量出）。取料时相机悬停不动，所以「1 号区域」永远是画面里同一个圆，与相机离地多高无关——**任务 2 整条路都在像素域，不需要相机外参**。任务 3 使用配置里的 `circle.focal_px`；运行时不再加载 `image_to_robot` / `homography` 外参，调试流里的 `scale.mm_per_px` 保留为 `null`。
 
 判定拆成两道门：
 
@@ -225,7 +221,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 
 #### 为什么不需要 PnP
 
-相机正对地面（不存在绕 x、y 的倾斜），三圆所在平面就是地面，与成像面平行。**与光轴垂直的平面成像是一次相似变换**：统一尺度 + 一个转角 + 平移，没有透视压缩。所以不需要解 PnP，也不需要主点以外的任何内参——外参里的 `focal_px` 一个数就够。
+相机正对地面（不存在绕 x、y 的倾斜），三圆所在平面就是地面，与成像面平行。**与光轴垂直的平面成像是一次相似变换**：统一尺度 + 一个转角 + 平移，没有透视压缩。所以不需要解 PnP，也不需要主点以外的任何内参——配置里的 `circle.focal_px` 一个数就够。
 
 代价是 `focal_px` 的精度直接决定 x、y 的精度：尺度错了，位置整体按比例偏，方向却完全正常，**不会有任何报错**。
 
@@ -243,7 +239,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 
 | 情况 | 状态码 |
 |---|---|
-| 画面里没帧、`focal_px` 缺失、`h` 填 0、半径合格的圆不足 3 个 | `ST_NOT_READY`（换个时机重发） |
+| 画面里没帧、`circle.focal_px` 缺失或非正、`h` 填 0、半径合格的圆不足 3 个 | `ST_NOT_READY`（换个时机重发） |
 | 实测尺度与 `H / f` 差太多 | `ST_NOT_READY`（h 或 `focal_px` 填错了） |
 | 认到了 3 个圆但共线或间距对不上 | `ST_UNSOLVABLE`（测到了但不可信，别沿用） |
 
@@ -255,10 +251,9 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 |---|---|
 | `camera` | `main_index` 主摄索引、`qr_index` 扫码相机索引（与主摄相同则复用）、`qr_model_dir` WeChatQRCode 模型目录、`width`/`height` 采集分辨率 |
 | `serial` | `port`（如 COM3 / `/dev/ttyTHS1`）、`baudrate`（默认 115200） |
-| `camera_calib_file` | 相机外参（像素→毫米与 `focal_px`）。任务 2 不用它（区域是像素域的圆）；**任务 3 必须有效**：缺了或无效时程序照常启动并警告，但任务 3 一律回「没准备好」，见下节 |
 | `timing` | 与协议表 1-12 一一对应：`frame_interval_ms` 主循环/取帧轮询间隔、`scan_timeout_s` 扫码超时、`turntable_timeout_s` 转盘超时、`max_bad_requests` 连续不合法上限 |
 | `target` | 主圆检出参数（链式单路径，全部键见上文「主圆检测」一节）：`search_radius` 半径搜索范围（像素）、`min_rings` 至少几圈才认作靶、`roi` 取框、`gaussian_*` / `open_*` 预处理、`threshold_block`/`threshold_c` 自适应阈值、`min_dark`/`min_drop` 认环、`arc_*` 短弧筛选、`seed_*` 投票取峰、`profile_*` / `vote_blur` / `peak_rel` / `refine_*` / `ring_merge_px` |
-| `circle` | 三圆位姿：`r_mm` 三个圆外圈的实际半径、**`spacing_mm` 相邻圆心距**、`radius_tol` 半径过滤容差 thr、`spacing_tol` 间距相对容差、`collinear_tol_px` 共线容差、`scale_tol` 尺度一致性上限、`diff_x/diff_y/diff_z` machine 原点相对 body 原点的偏移 |
+| `circle` | 三圆位姿：`r_mm` 三个圆外圈的实际半径、**`spacing_mm` 相邻圆心距**、`focal_px` 焦距换算到像素（任务 3 必须为正；缺失、非正或非法时任务 3 回 `ST_NOT_READY`，可写 `null`）、`radius_tol` 半径过滤容差 thr、`spacing_tol` 间距相对容差、`collinear_tol_px` 共线容差、`scale_tol` 尺度一致性上限、`diff_x/diff_y/diff_z` machine 原点相对 body 原点的偏移 |
 | `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 帧差门限、`hold_s` 静止要保持多久、`motion_roi` 帧差只看哪一块 |
 | `color` | `min_area` 色块面积下限；`hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调** |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl`，启动时也会打印生效配置 |
@@ -271,23 +266,12 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 3. **标颜色表**：对着真实物料逐色取样，填 `color.hsv_table`。六个色号是 1 红、2 黄、3 蓝、4 绿、5 黑、6 浅蓝。注意三点：红色在色相环上跨 0，要给两段；蓝与浅蓝的分界按实测放在色相 103/104（藏青 105~116、青蓝 92~103）；黄色物料有亮面与米色两种，饱和度下限要放低。
 4. **标帧差门限**：让转盘转起来再停下，运行 `python -m src.main` 后在 `web.port` 的网页上看画面并对照 `logs/` 里记录的实测帧差，把 `turntable.motion_on` / `motion_off` 调到「转着明显高于、停着明显低于」的位置。机械臂在画面里动时，把 `turntable.motion_roi` 设成转盘范围。
 5. **量转盘停机时长**：据此确认 `timing.turntable_timeout_s` 是否盖得住「一整圈加一次停留」——请求到达时转盘若已经停着，要等下一次停止。缺省 12s，现场要实测。
-6. **标相机（任务 3 必做，否则一直答不出位姿）**，两条命令按用途选：
-
-   **a. 量尺标定 `calibrate_measure.py`——在画面上量一段已知长度。** 日常用这个：
+6. **标相机焦距（任务 3 必做，否则一直答不出位姿）**：用 `tools/calibrate_measure.py` 在画面上量一段已知长度：
    ```bash
    python tools/calibrate_measure.py --camera 0 \
-       --known-mm 120 --height 600 --out config/camera_calib.yaml
+       --known-mm 120 --height 600
    ```
-   依次点参考长度的两个端点（主圆外圈直径、物料直径、直尺都行），就得到 `scale_mm_per_px`；`--height` 填**量的时候**相机离地高度，工具同时写进 `focal_px = 高度 ÷ 尺度`，此后高度变化时任务码 3 的尺度会自动跟着算，不必重标。加 `--sample-hsv 6` 可点 6 下物料输出 HSV 阈值建议。没相机时用 `--image frame.png`，或 `--from-points x1,y1,x2,y2` 走非交互。
-
-   **b. 成对点标定 `calibrate_camera.py`——已知若干点在电机坐标系里的位置。** 需要旋转/平移或要用单应时才用它：
-   ```bash
-   python tools/calibrate_camera.py \
-       --pair 170,240,-150,0 --pair 470,240,150,0 \
-       --out config/camera_calib.yaml
-   ```
-
-   两者的 `mm_x, mm_y` 都是**电机坐标系里的位置**（x 沿车头、y 朝车身外，mm）。注意 `calibrate_measure.py` 只覆盖 `scale_mm_per_px` 与 `focal_px`，文件里原有的 `rot_deg`/`tx_mm`/`ty_mm` 会保留下来。工具打印每点残差，**>10mm 说明点配对错了或单位不是 mm**，别急着上车。标完把 `camera_calib_file` 指向这个文件——任务 3 没有外参就永远答不出位姿，而程序不会因为缺外参而拒绝启动，现场很难分辨是「没标定」还是「没看到东西」。任务 2 不受这一条影响。
+   依次点参考长度的两个端点（主圆外圈直径、物料直径、直尺都行），工具按 `focal_px = 高度 ÷ 尺度` 打印结果；把打印的 `focal_px` 填进 `config/default.yaml` 的 `circle.focal_px`。`--height` 填**量的时候**相机离地高度：它决定焦距标定值，填错会导致任务 3 的半径过滤或尺度校验拦下（回 `ST_NOT_READY`）。加 `--sample-hsv 6` 可点 6 下物料输出 HSV 阈值建议。没相机时用 `--image frame.png`，或 `--from-points x1,y1,x2,y2` 走非交互。任务 2 不受这一条影响。
 7. **调检出参数**：网页调试流（`web.port`）比只看日志快得多——改 `config/default.yaml` 里的 `target.search_radius`（必须覆盖最小圈到最外圈）、`threshold_c`（光照不均时调大）、`min_rings`（杂散圆多时调大）后重启程序，网页上会立刻显示每个圆的半径与圈数（面板两行 `target r=[…] …` 就是当前值）。
 8. **调颜色**：`color.hsv_table` 对着真实物料色块逐色调 HSV 上下限；改 `color.min_area` 后重启，网页上会立刻多出/少掉色块圈，左上角面板给出三个区域此刻的色号与圆内占比。
 9. **扫码相机**：`camera.qr_index` 指向花雀广角相机索引；把 WeChatQRCode 的 4 个模型文件放好，`camera.qr_model_dir` 指向该目录——**留空会退化成 OpenCV 内建缺省模型，远距离小码识读率明显下降**。
@@ -304,25 +288,26 @@ python tools/replay_log.py logs/run_xxx.jsonl
 
 | 事件 | 含义 |
 |---|---|
-| `STARTUP_CONFIG` / `CALIB_LOADED` / `CALIB_MISSING` / `CALIB_INVALID` | 启动生效参数、外参加载或缺失警告 |
+| `STARTUP_CONFIG` | 启动生效参数（含 `circle.focal_px`、相机/串口/网页端口等全部配置） |
 | `WEB_STREAM_START` / `WEB_STREAM_DISABLED` / `WEB_STREAM_FAILED` | 网页调试流实际地址/参数或未开启原因 |
-| `REQUEST` / `RESULT_SENT` / `RESULT_RESEND` | 收到请求、回结果（任务码、状态码、`echo_seq`、长度、十六进制正文）、重发上次答案 |
+| `REQUEST_RAW` / `RESULT_SENT` / `RESULT_RESEND` | 收到的请求原始字段（`seq`/`cmd_id`/`data_len`/`data` 十六进制），以及回帧/重发帧的 `seq`、`echo_seq`、`body` 十六进制等 |
+| `SERIAL_TX` / `SERIAL_RX` | `SerialLink` 实际写入的整帧十六进制字节与读出并解出的帧信息（`raw`/`seq`/`cmd`/`dropped`） |
 | `DUPLICATE_WHILE_BUSY` | 同一个请求在**还在处理时**又来了；日志带已等待时间与超时门限 |
 | `TRANSITION` / `BAD_REQUEST` / `PROTOCOL_MISMATCH` | 状态迁移、不合法请求（实际/期望长度、累计次数与上限）、连续不合法进入安全停止 |
 | `QR_RESULT` / `QR_SCAN_WAIT` / `SCAN_TIMEOUT` | 扫码结果、等待进度、超时（耗时、超时门限、尝试次数、`found`/`text`、模型目录与检测器来源） |
 | `PLAN` / `PLAN_REJECTED` / `PLAN_UNUSABLE` | 计划装配成功、内容不合法、自检没过 |
 | `TURNTABLE_FRAME` | 转盘每帧实测帧差、各区域颜色/占比/第二名/连通块质心、判定与实际门限 |
 | `PICK_COLORS` / `TURNTABLE_INCOMPLETE` / `TURNTABLE_TIMEOUT` | 停稳三色齐全、停稳但区域缺失/认不出、超时（含实测值与门限） |
-| `POSE_OK` / `POSE_FAIL` | 三圆位姿成功/失败，含 `l`/`h`/`focal_px`、实测/门限、`x/y/yaw`、质量档、各步 trace |
-| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 请求里的 h 填 0，或外参里没有 `focal_px` |
+| `POSE_OK` / `POSE_FAIL` | 三圆位姿成功/失败，含 `l`/`h`/`focal_px`、实测/门限、`x/y/yaw`、质量档、`actual.detail`（预测/实测半径、尺度偏差、间距、共线顺序、候选 yaw） |
+| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 请求里的 h 填 0，或配置里没有合法的 `circle.focal_px` |
 | `FINAL_STATE` / `INTERRUPTED` / `FATAL` | 退出汇总、Ctrl-C、相机/串口致命错误 |
 
 ## 8. 工程结构
 
 ```
-config/            # default.yaml（全部参数）+ camera_calib*.yaml（相机外参）
+config/            # default.yaml（全部参数，含 circle.focal_px）
 src/algorithms/    # ① 纯函数层：qr_parse/qr_decode/color_detect/ring_detect/（包）turntable/
-                   #    circle_pose（三圆位姿）/geometry
+                   #    circle_pose/（包，三圆位姿）
 src/devices/       # ② 设备层：camera（USB 相机 + 双目复用/失败即退出）、vision（感知管线）、
                    #    preview（PreviewData/DebugView，不弹窗口）、overlay_draw、debugview（兼容导出）、
                    #    webstream + webwire/websocket/webclient（网页调试流）、link（串口）
@@ -331,19 +316,20 @@ src/core/          # ③ 调度层：crc、protocol（帧编解码与任务码�
 src/config.py      # ④ 类型化配置加载与校验
 src/main.py        # ⑤ 唯一入口（无命令行参数）：硬件装配、调试流、主循环、退出码
 frontend/          # ⑥ 网页调试界面（零构建零依赖，只依赖 docs/debug-stream.md）
-tools/             # calibrate_measure.py 量尺标定（scale + focal_px）、
-                   # calibrate_camera.py 成对点外参拟合、replay_log.py 日志复盘
+tools/             # calibrate_measure.py 量尺标定（算 focal_px）、
+                   # mock_controller.py 模拟电控串口收发、replay_log.py 日志复盘
 docs/              # protocol.md（电控冻结协议）、debug-stream.md（网页调试流格式）、
                    # deploy-jetson.md（Jetson 部署说明）
 ```
 
 两条硬性规则：算法层纯函数化（合成数据即可验证精度、不依赖真车）；相机与串口是必须的硬件路径（打开/读取失败即报错并非零退出，不提供模拟兜底）。
 
-`src/algorithms/circle_pose.py` 只算「三个圆 → body 的 (x, y) 与 yaw」，`src/algorithms/turntable.py` 只判「转盘是不是刚刚停下、三个区域各是什么颜色」。旧的单圆对准 `arm.py` 已随 V2.3.0 删除；更早的 `localize.py`、`fieldmap.py` 与场地图配置在 V2.2.0 就已删除。
+`src/algorithms/circle_pose/`（包）只算「三个圆 → body 的 (x, y) 与 yaw」，`src/algorithms/turntable.py` 只判「转盘是不是刚刚停下、三个区域各是什么颜色」。旧的单圆对准 `arm.py` 已随 V2.3.0 删除；更早的 `localize.py`、`fieldmap.py` 与场地图配置在 V2.2.0 就已删除。
 
 ## 9. 已知限制（如实记录）
 
-- **相机外参要标定，但缺了也能启动**：缺 `camera_calib_file` 时程序照常跑起来。此时 **任务 3（三圆位姿）一律回 `ST_NOT_READY`**——它要靠 `focal_px` 预测圆的像素半径并校验尺度，没有它就认不出那三个圆；**不会**静默拿 1.0mm/px 或旧的固定尺度去算——那样像素当毫米发出去会让电控把车开歪，而且不报错。任务 2 不受影响：三个区域是画面上的固定圆，整条路都在像素域。标定只需量尺子（两点即可），不需要棋盘格与相机内参。
+- **解算 trace 不再打印/下发**：解算过程不收集多行中文步骤，运行日志只在 `POSE_OK` / `POSE_FAIL` / `POSE_NO_*` 里用结构化字段记录关键中间量与阈值。
+- **相机焦距要标定，但缺失时仍能启动**：`config/default.yaml` 里 `circle.focal_px` 为当前标定值（示例值 380.0，需按实测核对）。该值缺失、非正或无效时程序照常跑起来，但此时 **任务 3（三圆位姿）一律回 `ST_NOT_READY`**（日志事件 `POSE_NO_FOCAL`）——它要靠 `focal_px` 预测圆的像素半径并校验尺度，没有它就算不出可信位姿；**不会**静默拿 1.0mm/px 或固定尺度去算——那样像素当毫米发出去会让电控把车开歪，而且不报错。任务 2 不受影响：三个区域是画面上的固定圆，整条路都在像素域。标定只需量尺子（两点加已知高度即可），不需要棋盘格与相机内参。
 - **任务 3 的请求必须带相机高度 h**：视觉靠它预测圆的像素半径并校验尺度。h 填 0 视同「没量到」，视觉回 `ST_NOT_READY` 而不是拿旧值顶替。任务 2 的请求没有 h 字段，也不需要——但**取料时的相机高度变了，区域坐标就要重量**，因为区域是按画面像素量的。
 - **圆的真实尺寸需现场核实**：当前 `config/default.yaml` 里 `circle.r_mm` 为 47.5mm、`circle.spacing_mm` 为 150mm、`circle.diff_x/diff_y/diff_z` 为 0，必须在场地实测后核对。**圆半径与间距是位姿精度的根**，填错会让 x、y 整体按比例偏；`diff_*` 填错会让 body 原点的位置整体偏移。`turntable.regions` 是按现有标注图量出来的，但换镜头或换高度后同样要重量。
 - **转盘颜色只在三段现场录像上验证过**：每次停稳三个区域都有物料，判出的三个颜色与画面一致；没有在真机（20ms 一帧）上跑过。两个已知风险：一是 `motion_on` / `motion_off` 按 5 帧/秒的录像量，真机必须重新标定；二是录像里已经出现过漏判——停稳期间画面别处在动，帧差 1.0~1.4 高于 `motion_off` 的 1.0，那一次停止就没被判出来（表现为等到超时回 `ST_NOT_READY`）。现场用 `turntable.motion_roi` 把帧差限定在转盘范围，或把门限调到停稳时的帧差之上。

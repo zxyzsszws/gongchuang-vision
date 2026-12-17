@@ -58,15 +58,14 @@ python3 -m src.main
    `detect.prototxt` / `detect.caffemodel` / `sr.prototxt` / `sr.caffemodel`，
    放到项目内（如 `models/wechat_qr/`），并设置 `camera.qr_model_dir`。
 2. **无相机设备**：`/dev/video*` 当前为空（未插相机），无法验证真实相机链路（相机是必需硬件，缺失时程序会快速失败）。
-3. **相机外参未标定**：`camera_calib_file` 指向的仍是示例文件（`config/camera_calib.example.yaml`），
-   里面的 `scale_mm_per_px` / `focal_px` 只是占位值。带示例外参启动不会报错，但任务 3
-   （三圆位姿）会按错误的 `focal_px` 预测像素半径并校验尺度，结果不可信；把
-   `camera_calib_file` 设为空或指向缺失/无效文件时程序会警告，任务 3 一律回 `ST_NOT_READY`。
-   任务 2（转盘三区域颜色）是像素域的，不受外参影响。现场需按 README §6 用
-   `tools/calibrate_measure.py`（或 `calibrate_camera.py`）实测标定，并确认
-   `camera_calib_file` 指向新文件。
-4. **串口未接**：`serial.port` 默认 `COM3`（Windows 命名），Linux 下应为
-   `/dev/ttyTHS1` 或 `/dev/ttyUSB0` 之类，需按实际主控连接确认。联调以
-   `docs/protocol.md` 为准；更早的 `AA 55 … xor 0D` 格式不再兼容。
+3. **相机焦距未现场标定**：`config/default.yaml` 里 `circle.focal_px` 当前值是占位/估计值（380.0），
+   需按实际相机高度与尺度实测核对；标定值不准时任务 3（三圆位姿）的半径过滤或
+   尺度校验会拦下并回 `ST_NOT_READY`，或给出按比例偏的位置。把 `circle.focal_px`
+   设为空或非正时程序照常启动，但任务 3 一律回 `ST_NOT_READY`。任务 2（转盘三区域
+   颜色）是像素域的，不受焦距影响。现场需按 README §6 用 `tools/calibrate_measure.py`
+   实测并用打印值更新 `circle.focal_px`。
+4. **串口未接**：`serial.port` 默认 `/dev/uav_acm`，需按实际主控连接确认（Linux 下也可能
+   是 `/dev/ttyTHS1` 或 `/dev/ttyUSB0` 之类）。联调以 `docs/protocol.md` 为准；更早的
+   `AA 55 … xor 0D` 格式不再兼容。
 5. **反向隧道未使用**：机器可直连 PyPI（已配 USTC 镜像），
    `ssh -R 7890:127.0.0.1:7897` 在本场景非必需。

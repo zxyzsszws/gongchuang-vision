@@ -129,9 +129,6 @@ def draw(img, data, avoid=None, font_scale=1.0):
         dx, dy = m.center[0] - cx, -(m.center[1] - cy)
         label = "MAIN r=%.1fpx n=%d off=(%+.0f,%+.0f)px" % (
             m.radius_px, m.ring_count, dx, dy)
-        if data.mm_per_px:
-            label += " (%+.0f,%+.0f)mm" % (dx * data.mm_per_px,
-                                           dy * data.mm_per_px)
         _text(img, label, (c[0] - r, c[1] - r - 8), GREEN, BASE_FONT * fs,
               avoid=avoid)
 
