@@ -12,9 +12,8 @@ from collections import deque
 from .webclient import SEND_TIMEOUT, WebSocketClient
 from .websocket import (http_response, lan_ip, parse_http, read_http_head,
                         ws_accept_key)
-from .webwire import (IMG_STREAM_QR, PROTOCOL, VERSION, FramePayload,
-                      build_events, build_frame, build_hello, build_qr_frame,
-                      build_qr_unavailable, event_entry, finite, json_bytes)
+from .webwire import (PROTOCOL, VERSION, FramePayload, build_events,
+                      build_frame, build_hello, event_entry, finite, json_bytes)
 
 # Replay this many historical events on reconnect.
 REPLAY_EVENTS = 300
@@ -44,7 +43,6 @@ class WebStream:
         self._history = deque(maxlen=REPLAY_EVENTS * 4 // 3)
         self._seen_events = 0
         self._config_text, self._config_obj = self._freeze_config(cfg)
-        self._qr_info = {"available": False, "from_main": False}
         self._warned = False
 
     # ---------- lifecycle ----------
@@ -101,46 +99,18 @@ class WebStream:
 
     # ---------- producer side ----------
 
-    def qr_camera_info(self):
-        return dict(self._qr_info)
-
-    def set_qr_info(self, available, from_main=False):
-        self._qr_info = {"available": bool(available),
-                         "from_main": bool(from_main)}
-
-    def push(self, data, fps=0.0, fsm=None, now=0.0, qr_data=None):
-        """Queue one debug frame; never blocks on network I/O.
-
-        ``qr_data`` is a ``QrPreviewData``: when ``available`` is false the QR
-        pane is hidden; otherwise the QR frame (and optional stream=1 image)
-        follows the main frame.
-        """
+    def push(self, data, fps=0.0, fsm=None, now=0.0):
+        """Queue one debug frame; never blocks on network I/O."""
         if not self.running or data is None:
             return
         try:
             self._poll_events(fsm, now)
-            if qr_data is not None:
-                self.set_qr_info(getattr(qr_data, "available", True),
-                                 getattr(qr_data, "from_main", False))
             self._seq = self._seq % 4294967295 + 1
             frame = build_frame(data, self._seq, now, fps)
             has_image = frame["has_image"]
             payload = FramePayload(frame, data.canvas.copy() if has_image else None,
                                    self.jpeg_quality, self.max_width)
             self._offer(lambda c: c.offer_frame(payload))
-            if qr_data is not None:
-                available = bool(getattr(qr_data, "available", True))
-                qr_frame = (build_qr_frame(qr_data) if available
-                            else build_qr_unavailable(qr_data.note
-                                                      or "QR camera unavailable"))
-                qr_frame["seq"] = self._seq
-                qr_image = (qr_data.image.copy()
-                            if qr_frame["has_image"] and hasattr(qr_data.image, "shape")
-                            else None)
-                qr_payload = FramePayload(qr_frame, qr_image,
-                                          self.jpeg_quality, self.max_width,
-                                          stream=IMG_STREAM_QR, seq=self._seq)
-                self._offer(lambda c: c.offer_frame(qr_payload))
         except Exception as exc:            # debug side-channel must not break main
             self._fail(exc)
 
@@ -268,8 +238,7 @@ class WebStream:
             else:
                 full = False
                 client.enqueue_text(json_bytes(build_hello(
-                    self.interval_ms, self._config_obj,
-                    qr=self.qr_camera_info())))
+                    self.interval_ms, self._config_obj)))
                 if self._history:
                     client.enqueue_text(json_bytes(
                         build_events(list(self._history)[-REPLAY_EVENTS:], True)))

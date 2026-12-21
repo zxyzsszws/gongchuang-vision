@@ -20,7 +20,6 @@
   </header>
 
   <main>
-    <div class="views">
     <section class="view">
       <div class="stage">
         <canvas id="scene"></canvas>
@@ -39,17 +38,6 @@
         </label>
       </div>
     </section>
-
-    <section class="view qr-view" id="qr-view" hidden>
-      <div class="stage qr-stage">
-        <canvas id="qr-scene"></canvas>
-        <div id="qr-hud" class="hud"></div>
-      </div>
-      <div class="toolbar">
-        <label><input type="checkbox" id="qr-show-mark" checked> 标记</label>
-      </div>
-    </section>
-    </div>
 
     <aside>
       <section>
@@ -70,11 +58,6 @@
       <section>
         <h2>圆靶与二维码</h2>
         <div id="targets" class="box"></div>
-      </section>
-
-      <section id="qr-info-section" hidden>
-        <h2>扫码相机 <small>实时</small></h2>
-        <div id="qr-info" class="box"></div>
       </section>
 
       <section class="grow">

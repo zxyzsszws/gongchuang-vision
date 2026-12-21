@@ -1,4 +1,4 @@
-# 网页调试流 vision-debug-stream/v1
+﻿# 网页调试流 vision-debug-stream/v1
 
 视觉进程把运行时的画面与调试信息推到一个端口上，任何按本文件实现的网页都能显示。
 前端（`frontend/`）**只依赖本文件**，不引用项目的任何代码、配置或路径；本文件改了，
@@ -36,8 +36,7 @@ WebSocket 上有两种帧：
 |---|---|---|
 | `hello` | 文本 | 连接建立后的**第一条**消息，只发一次 |
 | `frame` | 文本 | 每次刷新一条：这一帧的全部结构化调试信息 |
-| `qr_frame` | 文本 | 每次刷新一条：扫码相机这一帧的结构化信息（无独立扫码相机时 `available` 为 `false`） |
-| （二进制） | 二进制 | 每次刷新零条或多条：`stream=0` 对应 `frame`，`stream=1` 对应 `qr_frame` |
+| （二进制） | 二进制 | 每次刷新零条或一条：`frame` 对应的画面 |
 | `events` | 文本 | 有新事件时；刚连上时先补发一段历史 |
 | `config` | 文本 | 参数变了的时候；连上时的那份在 `hello.config` 里。只保留最新的一份 |
 
@@ -65,7 +64,6 @@ WebSocket 上有两种帧：
     "tasks": {"1": {"id": "scan", "name": "扫码"}},
     "statuses": {"0": "成功"}
     },
-  "qr": {"available": true, "from_main": false},
   "config": {}
 }
 ```
@@ -78,7 +76,6 @@ WebSocket 上有两种帧：
 | `labels.colors` | 对象 | 键是色号的字符串形式。`hex` 是画这个颜色用的颜色（`#rrggbb`） |
 | `labels.tasks` | 对象 | 键是任务码的字符串形式；`id` 是任务的英文标识（`scan`/`turntable`/`align`） |
 | `labels.statuses` | 对象 | 结果帧状态码的中文名 |
-| `qr` | object | 扫码相机信息：`available`（bool，是否有独立扫码相机或当前主相机兼作扫码）、`from_main`（bool，扫码是否复用主相机）。未推送过 `qr_frame` 时为 `{"available": false, "from_main": false}` |
 | `config` | object | 视觉当前加载的全部参数，同 `config` 消息 |
 
 显示用的中文名（颜色名、任务名、状态名）都由视觉给出，网页不自己硬编码一份。
@@ -162,40 +159,7 @@ WebSocket 上有两种帧：
 
 > 本版本起不再发 `trace` 字段（解算过程改为运行日志里的事件与摘要字段）。
 
-### 4.3 `qr_frame`
-
-扫码相机画面：每刷新一条，视觉在 `frame` 之后发送 `qr_frame` JSON，并能发时紧跟一张 `stream=1` 的 JPEG（像素尺寸与 `frame_size` 同约定）。`seq` 与该次刷新主 `frame.seq` 相同。
-
-```json
-{
-  "type": "qr_frame",
-  "seq": 12,
-  "available": true,
-  "from_main": false,
-  "has_image": true,
-  "note": null,
-  "frame_size": [1600, 1300],
-  "text": "452+321+254+312",
-  "boxes": [
-    {"text": "452+321+254+312", "points": [[100.0, 120.0], [300.0, 121.0], [301.0, 320.0], [99.0, 319.0]]}
-  ]
-}
-```
-
-| 字段 | 类型 | 含义 |
-|---|---|---|
-| `seq` | int | 与同一刷新的 `frame.seq` 相同，也等于 `stream=1` 图片帧头里的 `seq` |
-| `available` | bool | 是否有扫码相机。没有独立扫码相机且主相机不兼作扫码时为 `false`，此时其余图像字段均为空/`null`，网页隐藏扫码栏 |
-| `from_main` | bool | 扫码是否复用主相机（`camera.qr_index` 未配置或与 `main_index` 相同） |
-| `has_image` | bool | 为 `false` 时这一帧没有二维码画面，网页画底图并显示 `note` |
-| `note` | string 或 null | `has_image` 为 `false` 的原因，例如 `"QR camera unavailable"` 或读取/解码错误说明 |
-| `frame_size` | `[w, h]` 或 null | 扫码相机画面尺寸（像素）；无画面时为 `null` |
-| `text` | string 或 null | 这一帧第一段解码出的二维码文本；没有解出时为 `null` |
-| `boxes` | [对象] | 这一帧检出的二维码框（不要求已解码），结构同 `qr.boxes` |
-
-没有独立扫码相机时只发 `available: false` 的一条 `qr_frame`，不发 `stream=1` 图片。
-
-### 4.4 `events`
+### 4.3 `events`
 
 ```json
 {
@@ -236,7 +200,7 @@ WebSocket 上有两种帧：
 
 网页必须容忍表外的 `kind`：照常显示 `text`，类型标签直接写 `kind`。
 
-### 4.5 `config`
+### 4.4 `config`
 
 ```json
 {"type": "config", "config": {}}
@@ -253,9 +217,9 @@ WebSocket 上有两种帧：
 | 0 | 2 | `magic` | 固定 `0x47 0x56`（ASCII 的 `GV`），不是这两个字节就整帧丢弃 |
 | 2 | 1 | `version` | 本文件的版本号，现为 `1` |
 | 3 | 1 | `kind` | 图片编码：`1` = JPEG |
-| 4 | 1 | `stream` | 画面来源：`0` = 主相机画面（配 `frame`），`1` = 扫码相机画面（配 `qr_frame`）。其余取值本版本不发，网页忽略 |
+| 4 | 1 | `stream` | 画面来源：`0` = `frame` 那一路画面。其余取值本版本不发，网页忽略 |
 | 5 | 1 | 保留 | `0` |
-| 6 | 4 | `seq` | 小端 uint32，与这一张图对应的 `frame.seq`（`stream=1` 时为 `qr_frame.seq`）相同 |
+| 6 | 4 | `seq` | 小端 uint32，与这一张图对应的 `frame.seq` 相同 |
 | 10 | … | 图片 | JPEG 字节流 |
 
 多字节整数一律小端。图片是**原始画面**，上面没有任何叠加标记：圆、框、文字都由网页按 `frame` 里的坐标自己画。
