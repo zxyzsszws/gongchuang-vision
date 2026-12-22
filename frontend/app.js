@@ -119,9 +119,6 @@ function handleMessage(msg) {
       armStale();
       break;
     }
-    case "config":
-      state.config = msg.config;
-      break;
     default:
       break;                              // 不认识的消息：忽略
   }

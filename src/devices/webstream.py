@@ -42,7 +42,7 @@ class WebStream:
         self._next_event_id = 1
         self._history = deque(maxlen=REPLAY_EVENTS * 4 // 3)
         self._seen_events = 0
-        self._config_text, self._config_obj = self._freeze_config(cfg)
+        self._config_obj = self._freeze_config(cfg)
         self._warned = False
 
     # ---------- lifecycle ----------
@@ -114,26 +114,11 @@ class WebStream:
         except Exception as exc:            # debug side-channel must not break main
             self._fail(exc)
 
-    def push_config(self, cfg):
-        """Publish current parameters when they change."""
-        if not self.running:
-            return
-        try:
-            text, obj = self._freeze_config(cfg)
-            if text == self._config_text:
-                return
-            with self._lock:
-                self._config_text, self._config_obj = text, obj
-            msg = json_bytes({"type": "config", "config": obj})
-            self._offer(lambda c: c.offer_config(msg))
-        except Exception as exc:
-            self._fail(exc)
-
     @staticmethod
     def _freeze_config(cfg):
         text = json.dumps(cfg or {}, sort_keys=True, ensure_ascii=False,
                           default=str)
-        return text, json.loads(text)
+        return json.loads(text)
 
     def _offer(self, action):
         with self._lock:
@@ -174,13 +159,13 @@ class WebStream:
         listener = self._sock
         while not self._closing.is_set() and listener is not None:
             try:
-                sock, addr = listener.accept()
+                sock, _ = listener.accept()
             except OSError:
                 break
-            threading.Thread(target=self._handle, args=(sock, addr),
+            threading.Thread(target=self._handle, args=(sock,),
                              name="webstream-client", daemon=True).start()
 
-    def _handle(self, sock, addr):
+    def _handle(self, sock):
         handed_over = False
         try:
             sock.settimeout(SEND_TIMEOUT)
@@ -196,7 +181,7 @@ class WebStream:
                 return
             if path == "/ws":
                 handed_over = True
-                self._accept_websocket(sock, addr, headers)
+                self._accept_websocket(sock, headers)
                 return
             if path == "/":
                 body = json_bytes({"protocol": PROTOCOL, "version": VERSION,
@@ -217,7 +202,7 @@ class WebStream:
                 except OSError:
                     pass
 
-    def _accept_websocket(self, sock, addr, headers):
+    def _accept_websocket(self, sock, headers):
         upgrade = headers.get("upgrade", "").lower()
         key = headers.get("sec-websocket-key")
         if "websocket" not in upgrade or not key:
@@ -230,7 +215,7 @@ class WebStream:
         sock.sendall(("HTTP/1.1 101 Switching Protocols\r\n"
                       "Upgrade: websocket\r\nConnection: Upgrade\r\n"
                       "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode("latin-1"))
-        client = WebSocketClient(sock, addr)
+        client = WebSocketClient(sock)
         with self._lock:
             # Handshake first, then register: history and live share one lock.
             if self._closing.is_set() or len(self._clients) >= MAX_CLIENTS:

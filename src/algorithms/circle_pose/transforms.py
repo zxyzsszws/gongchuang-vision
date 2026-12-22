@@ -1,4 +1,4 @@
-"""Radius prediction/filtering and plane rotations for circle-pose solving."""
+"""Radius prediction and plane rotations for circle-pose solving."""
 import math
 
 
@@ -15,17 +15,6 @@ def predict_radius_px(r_mm, focal_px, camera_height_mm):
     if h <= 0.0:
         raise ValueError(f"相机离地高度必须为正，收到 {h}")
     return f * r / h
-
-
-def filter_by_radius(targets, radius_px, tol):
-    """保留半径落在 ``[(1-tol)·rpx, (1+tol)·rpx]`` 内的圆。
-
-    ``tol`` 是相对容差（0.15 = ±15%）。这一步挡掉的是「半径根本不对」的圆：
-    靶纸上的圆环、转盘上的圆、被切掉一半的圆。
-    """
-    r0 = float(radius_px)
-    lo, hi = (1.0 - tol) * r0, (1.0 + tol) * r0
-    return [t for t in targets if lo <= float(t.radius_px) <= hi]
 
 
 def _norm_deg(deg):

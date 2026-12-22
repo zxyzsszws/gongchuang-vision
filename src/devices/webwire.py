@@ -9,11 +9,17 @@ import struct
 
 import cv2
 
-from ..core.labels import COLOR_NAMES, TASK_LABELS, TASK_NAMES
+from ..core.labels import COLOR_NAMES, TASK_LABELS
 from ..core.protocol import ST_OK, STATUS_NAMES
 
 PROTOCOL = "vision-debug-stream"
 VERSION = 1
+
+# 颜色编号 -> 前端配色（与 frontend/overlay.js 的缺省表一致）。
+COLOR_HEX = {
+    1: "#f03c3c", 2: "#fac83c", 3: "#3c78fa",
+    4: "#3cdc3c", 5: "#c8c8c8", 6: "#3cc8e6",
+}
 
 # Binary frame header: magic(2) version(1) kind(1) stream(1) reserved(1) seq(4).
 IMG_MAGIC = b"GV"
@@ -222,17 +228,13 @@ def event_entry(entry):
 
 def build_hello(interval_ms, config):
     """First message after connecting: version, label table and config."""
-    from .overlay_draw import BLOB_COLORS
-
     colors = {}
     for cid, name in COLOR_NAMES.items():
-        b, g, r = BLOB_COLORS.get(cid, (80, 80, 80))
-        colors[str(cid)] = {"name": name, "hex": "#%02x%02x%02x" % (r, g, b)}
+        colors[str(cid)] = {"name": name,
+                            "hex": COLOR_HEX.get(cid, "#505050")}
     return {"type": "hello", "protocol": PROTOCOL, "version": VERSION,
             "interval_ms": int(interval_ms),
             "labels": {"colors": colors,
-                       "tasks": {str(k): {"id": v, "name": TASK_LABELS[k]}
-                                 for k, v in TASK_NAMES.items()},
                        "statuses": {str(k): v for k, v in STATUS_NAMES.items()}},
             "config": config}
 

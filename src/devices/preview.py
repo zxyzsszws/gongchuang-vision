@@ -111,7 +111,6 @@ class DebugView:
         self.config = config
         interval = config.web.interval_ms if interval_ms is None else interval_ms
         self.interval = max(1.0, float(interval)) / 1000.0
-        self.available = True
         self._last = None
         self._prev_t = None
         self._fps = 0.0

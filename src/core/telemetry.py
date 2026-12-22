@@ -4,7 +4,6 @@ Every log line carries the measured values and the configured thresholds togethe
 both in the human-readable message and as JSON fields in ``logs/*.jsonl``.
 """
 import json
-import logging
 
 
 def _show(value):
@@ -32,7 +31,3 @@ def log_event(logger, event, message="", **fields):
             continue
         extra[key] = value
     logger.info(" ".join(parts), extra=extra)
-
-
-def get_logger(name):
-    return logging.getLogger(name)

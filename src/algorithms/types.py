@@ -63,13 +63,6 @@ class TurntableFrame:
     readings: tuple        # tuple[RegionReading, ...]
     motion: float = 0.0
 
-    def __len__(self):
-        return len(self.readings)
-
-    def colors(self):
-        """各区域此刻的主导色号（0 = 没认出来）。"""
-        return tuple(r.color for r in self.readings)
-
 
 @dataclass(frozen=True)
 class TaskPlanRaw:

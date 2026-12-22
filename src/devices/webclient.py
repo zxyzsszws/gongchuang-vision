@@ -13,22 +13,18 @@ SEND_TIMEOUT = 2.0
 
 
 class WebSocketClient:
-    FRAME, TEXT, EVENTS, CONFIG = 0, 1, 2, 3
+    FRAME, TEXT, EVENTS = 0, 1, 2
 
-    def __init__(self, sock, addr):
+    def __init__(self, sock):
         self._sock = sock
-        self.addr = addr
         self._send_lock = threading.Lock()
         self._mu = threading.Lock()
         self._q = queue.Queue()
         self._latest_frame = None
         self._frame_queued = False
         self._pending_events = 0
-        self._latest_config = None
-        self._config_queued = False
         self._dead = threading.Event()
         self._threads = 0
-        self.sent_frames = 0
 
     # ---------- called by the producer side ----------
 
@@ -54,18 +50,6 @@ class WebSocketClient:
             if self._pending_events > MAX_PENDING_EVENTS:
                 return False
             self._q.put((self.EVENTS, text, count))
-            return True
-
-    def offer_config(self, text):
-        with self._mu:
-            if self._dead.is_set():
-                return False
-            if text == self._latest_config:
-                return True
-            self._latest_config = text
-            if not self._config_queued:
-                self._config_queued = True
-                self._q.put((self.CONFIG, None))
             return True
 
     # ---------- sender thread ----------
@@ -97,16 +81,10 @@ class WebSocketClient:
                     text, image = payload.encode()
                     ok = self.send_frame(0x1, text) and (
                         image is None or self.send_frame(0x2, image))
-                    self.sent_frames += 1
                 elif kind == self.EVENTS:
                     with self._mu:
                         self._pending_events -= item[2]
                     ok = self.send_frame(0x1, item[1])
-                elif kind == self.CONFIG:
-                    with self._mu:
-                        text = self._latest_config
-                        self._config_queued = False
-                    ok = text is None or self.send_frame(0x1, text)
                 else:
                     ok = self.send_frame(0x1, item[1])
                 if not ok:

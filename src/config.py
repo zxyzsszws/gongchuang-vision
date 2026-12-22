@@ -1,5 +1,5 @@
 ﻿"""Typed runtime configuration loaded from YAML."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import yaml
 
@@ -79,7 +79,6 @@ class TurntableConfig:
 
 @dataclass(frozen=True)
 class ColorConfig:
-    min_area: float
     hsv_table: dict
 
 
@@ -103,7 +102,6 @@ class Config:
     color: ColorConfig
     web: WebConfig
     log_dir: str = "logs"
-    raw: dict = field(default_factory=dict, repr=False)
 
     @classmethod
     def load(cls, path=DEFAULT_CONFIG_PATH):
@@ -166,7 +164,6 @@ class Config:
                 motion_roi=tur.get("motion_roi"),
             ),
             color=ColorConfig(
-                min_area=float(col.get("min_area", 800.0)),
                 hsv_table=dict(col.get("hsv_table") or {}),
             ),
             web=WebConfig(
@@ -177,7 +174,6 @@ class Config:
                 max_width=int(web.get("max_width", 1280)),
             ),
             log_dir=str(raw.get("log_dir", "logs")),
-            raw=raw,
         )
 
     def as_dict(self):
@@ -192,7 +188,6 @@ class Config:
             "turntable": {**asdict(self.turntable),
                           "regions": list(self.turntable.regions)},
             "color": {
-                "min_area": self.color.min_area,
                 "hsv_table": {str(k): v for k, v in self.color.hsv_table.items()},
             },
             "log_dir": self.log_dir,

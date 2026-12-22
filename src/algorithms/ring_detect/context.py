@@ -30,9 +30,6 @@ DEFAULT_REFINE_ROUNDS = 5
 DEFAULT_REFINE_TOP_K = 6
 DEFAULT_PROFILE_MARGIN = 7
 DEFAULT_RING_MERGE_PX = 3.0
-SHOW_TIMING = True
-PALETTE = [(80, 220, 80), (240, 180, 60), (220, 120, 220), (60, 220, 220),
-           (200, 200, 80), (120, 160, 255)]
 
 
 @dataclass(frozen=True)
@@ -43,28 +40,19 @@ class TargetObs:
     radius_px: float
     ring_count: int
 
-    @property
-    def spread_px(self) -> float:
-        return self.radius_px / self.ring_count if self.ring_count else 0.0
-
 
 @dataclass
 class Context:
     """黑板对象：链上所有步骤共享的唯一状态容器。"""
 
-    path: str = ""
-    stepper: Optional[object] = None
-
     src: Optional[np.ndarray] = None
     img: Optional[np.ndarray] = None
-    roi_rect: Tuple[int, int, int, int] = (0, 0, 0, 0)
     offset: Tuple[int, int] = (0, 0)
 
     gray: Optional[np.ndarray] = None
     blurred: Optional[np.ndarray] = None
     binary_raw: Optional[np.ndarray] = None
     binary: Optional[np.ndarray] = None
-    removed_px: int = 0
 
     arcs: List[dict] = field(default_factory=list)
     acc: Optional[np.ndarray] = None
@@ -73,17 +61,8 @@ class Context:
 
     centers: List[dict] = field(default_factory=list)
     profiles: List[dict] = field(default_factory=list)
-    final: List[dict] = field(default_factory=list)
     targets: List[TargetObs] = field(default_factory=list)
-    main: Optional[TargetObs] = None
     targets_full: List[TargetObs] = field(default_factory=list)
-    main_full: Optional[TargetObs] = None
-
-    timings: dict = field(default_factory=dict)
-
-    @property
-    def size(self) -> Tuple[int, int]:
-        return self.img.shape[:2]
 
     @property
     def full_size(self) -> Tuple[int, int]:

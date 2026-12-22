@@ -12,9 +12,8 @@ from .context import (DEFAULT_ARC_MAX_AREA, DEFAULT_ARC_MAX_LEN,
                       DEFAULT_REFINE_TOP_K, DEFAULT_RING_MERGE_PX,
                       DEFAULT_SEARCH_RADIUS, DEFAULT_SEED_SEP_PX,
                       DEFAULT_SEED_TOP, DEFAULT_VOTE_BLUR,
-                      DEFAULT_MIN_DARK, DEFAULT_MIN_DROP, PALETTE, Context,
+                      DEFAULT_MIN_DARK, DEFAULT_MIN_DROP, Context,
                       ProfileSampler)
-from .drawing import circle, cross, label, plot_profiles, vote_heatmap
 
 
 class ExtractShortArcs(AlgorithmStep):
@@ -49,20 +48,6 @@ class ExtractShortArcs(AlgorithmStep):
             out.append({"c": (m["m10"] / m["m00"], m["m01"] / m["m00"]),
                         "theta": theta, "cnt": cnt})
         ctx.arcs = out
-
-    def views(self, ctx):
-        vis = ctx.img.copy()
-        cv2.drawContours(vis, [a["cnt"] for a in ctx.arcs], -1, (0, 220, 255), 1)
-        for a in ctx.arcs:
-            cx, cy = a["c"]
-            nx, ny = -math.sin(a["theta"]), math.cos(a["theta"])
-            cv2.line(vis, (int(cx - 40 * nx), int(cy - 40 * ny)),
-                     (int(cx + 40 * nx), int(cy + 40 * ny)),
-                     (255, 160, 60), 1, cv2.LINE_AA)
-        return (("short arcs + normals", vis,
-                 ["arcs=%d  area in [%g, %g]  aspect>=%g  len<=%g"
-                  % (len(ctx.arcs), self.min_area, self.max_area,
-                     self.min_aspect, self.max_len)]),)
 
 
 class VoteCenters(AlgorithmStep):
@@ -99,11 +84,6 @@ class VoteCenters(AlgorithmStep):
         ctx.acc = acc
         ctx.vote_peak = float(acc.max())
 
-    def views(self, ctx):
-        return (("normal vote heatmap", vote_heatmap(ctx),
-                 ["arcs=%d  r_max=%g  blur=%d  peak=%.1f"
-                  % (len(ctx.arcs), self.r_max, self.blur, ctx.vote_peak)]),)
-
 
 class SelectPeaks(AlgorithmStep):
     name = "select_peaks"
@@ -133,16 +113,6 @@ class SelectPeaks(AlgorithmStep):
             if len(out) >= self.top:
                 break
         ctx.peaks = out
-
-    def views(self, ctx):
-        vis = vote_heatmap(ctx)
-        for x, y, v in ctx.peaks:
-            cross(vis, (x, y), (255, 255, 255), 10, 2)
-            label(vis, "%.0f" % v, (x + 12, y - 8))
-        return (("seed peaks (relative threshold + NMS)", vis,
-                 ["peaks=%d  top=%d  sep=%g  rel=%g  peak=%.1f"
-                  % (len(ctx.peaks), self.top, self.sep, self.rel,
-                     ctx.vote_peak)]),)
 
 
 class RefineCenters(AlgorithmStep):
@@ -183,15 +153,6 @@ class RefineCenters(AlgorithmStep):
             cx, cy = self._refine(ctx.binary, sx, sy)
             ctx.centers.append({"seed": (sx, sy), "center": (cx, cy)})
 
-    def views(self, ctx):
-        vis = ctx.img.copy()
-        for item in ctx.centers:
-            cross(vis, item["seed"], (60, 60, 220), 8, 1)
-            cross(vis, item["center"], (80, 220, 80), 10, 2)
-        return (("refined centers (hill climbing)", vis,
-                 ["seeds=%d  step=%g  rounds=%d  top_k=%d"
-                  % (len(ctx.centers), self.step, self.rounds, self.top_k)]),)
-
 
 class SampleProfiles(AlgorithmStep):
     name = "sample_profiles"
@@ -207,9 +168,6 @@ class SampleProfiles(AlgorithmStep):
             prof = self.sampler.sample(ctx.binary, cx, cy, radii)
             ctx.profiles.append({"center": (cx, cy), "radii": radii,
                                  "prof": prof, "rings": []})
-
-    def plots(self, ctx):
-        return (("profiles", plot_profiles(ctx.profiles)),)
 
 
 class DetectRings(AlgorithmStep):
@@ -246,20 +204,3 @@ class DetectRings(AlgorithmStep):
     def process(self, ctx: Context) -> None:
         for row in ctx.profiles:
             row["rings"] = self._rings(row["prof"], row["radii"])
-
-    def views(self, ctx):
-        vis = ctx.img.copy()
-        for i, row in enumerate(ctx.profiles):
-            color = PALETTE[i % len(PALETTE)]
-            cross(vis, row["center"], color, 10, 2)
-            for r, _d in row["rings"]:
-                circle(vis, row["center"], r, color, 1)
-            label(vis, "rings=%d" % len(row["rings"]),
-                  (row["center"][0] + 12, row["center"][1] - 10), color)
-        return (("rings from profiles", vis,
-                 ["candidates=%d" % len(ctx.profiles),
-                  "min_dark=%g  min_drop=%g  margin=%d  merge_px=%g"
-                  % (self.min_dark, self.min_drop, self.margin, self.merge_px)]),)
-
-    def plots(self, ctx):
-        return (("profiles", plot_profiles(ctx.profiles, self.min_dark)),)

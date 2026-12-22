@@ -64,24 +64,14 @@ body 原点是 ``diff``。所以相机相对 body 原点（body 口径）是：
 ## 过程可见
 
 解算的中间量（预测/实测半径、尺度偏差、间距、共线偏差、候选 yaw）只由调用方
-摘要写进运行日志；不收集多行 trace 文本。叠加图按 ``judged`` 把留下的圆画绿、
-舍去的画红，并画出 circle sys 的 O / X / Y 与算出的 body 原点。
+摘要写进运行日志；不收集多行 trace 文本，也不额外画叠加图。
 **记录过程不改变任何判定**。
 """
-from .model import (
-    GRADE_BAD, GRADE_BEST, GRADE_GOOD, GRADE_MID,
-    MAX_CANDIDATES, MAX_LISTED_COMBOS, CirclePose,
-)
-from .selection import _fmt_target, _select_triple
+from .model import GRADE_BAD, GRADE_GOOD, CirclePose
 from .solver import solve_circle_pose
-from .transforms import (
-    _norm_deg, _project, _unproject, filter_by_radius, predict_radius_px,
-)
 
 __all__ = [
-    "GRADE_BAD", "GRADE_MID", "GRADE_GOOD", "GRADE_BEST",
-    "MAX_CANDIDATES", "MAX_LISTED_COMBOS",
+    "GRADE_BAD", "GRADE_GOOD",
     "CirclePose",
-    "predict_radius_px", "filter_by_radius",
     "solve_circle_pose",
 ]

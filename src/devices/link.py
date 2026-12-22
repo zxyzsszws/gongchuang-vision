@@ -1,20 +1,13 @@
 """Serial link to the controller (fail-fast, streaming frame decoder)."""
 import logging
 import threading
-from typing import Optional, Protocol
 
-from ..core.protocol import Frame, StreamDecoder, encode
+from ..core.protocol import StreamDecoder, encode
 from ..core.telemetry import log_event
 
 
 class LinkError(RuntimeError):
     """Raised when the serial port cannot be opened or written."""
-
-
-class McuLink(Protocol):
-    def send(self, frame: Frame) -> None: ...
-    def poll(self) -> Optional[Frame]: ...
-    def tick(self, now: float) -> None: ...
 
 
 class SerialLink:
@@ -30,7 +23,6 @@ class SerialLink:
         except Exception as exc:
             raise LinkError(f"serial port {port} could not be opened: {exc}") from exc
         self.port = port
-        self.baudrate = int(baudrate)
         self._decoder = StreamDecoder()
         self._lock = threading.Lock()
         self._rx = []

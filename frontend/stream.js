@@ -117,5 +117,5 @@ export function normalizeHost(text) {
 
 export function buildUrls(host) {
   const h = normalizeHost(host);
-  return { probe: `http://${h}/`, ws: `ws://${h}/ws` };
+  return { ws: `ws://${h}/ws` };
 }

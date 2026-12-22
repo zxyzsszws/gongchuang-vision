@@ -3,13 +3,11 @@ from dataclasses import dataclass, field
 
 from ...core.protocol import ST_OK
 
-# 质量档 0~3，只进日志，不进协议（结果体里没有质量位域）。
-GRADE_BAD, GRADE_MID, GRADE_GOOD, GRADE_BEST = 0, 1, 2, 3
+# 质量档只进日志，不进协议（结果体里没有质量位域）。
+GRADE_BAD, GRADE_GOOD = 0, 2
 
 # 候选圆上限：超过就不做全组合枚举，免得噪声圆一多就把帧时间吃掉。
 MAX_CANDIDATES = 12
-# 日志里最多列出多少组被淘汰的三圆组合——组合多了刷屏，反而看不清。
-MAX_LISTED_COMBOS = 6
 
 
 @dataclass(frozen=True)
@@ -31,7 +29,6 @@ class CirclePose:
     # 诊断量，只进日志
     origin_px: tuple = (0.0, 0.0)
     mm_per_px: float = 0.0
-    cam_in_circle: tuple = (0.0, 0.0)
     detail: dict = field(default_factory=dict)
     judged: tuple = ()          # ((TargetObs, kept: bool, why: str), ...)
     body_px: tuple = None       # body 原点在画面里的像素位置；没解出来时为 None

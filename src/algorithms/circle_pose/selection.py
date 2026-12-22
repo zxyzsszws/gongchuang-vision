@@ -3,11 +3,6 @@ import math
 from itertools import combinations
 
 
-def _fmt_target(t):
-    return "(%.1f, %.1f) r=%.1f n=%d" % (t.center[0], t.center[1],
-                                        t.radius_px, t.ring_count)
-
-
 def _select_triple(cands, spacing_px, spacing_tol, collinear_tol_px):
     """从候选里挑一组「共线且相邻间距都等于 spacing_px」的三圆。
 

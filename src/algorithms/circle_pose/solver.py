@@ -124,7 +124,7 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
 
     return CirclePose(
         x_mm=x_mm, y_mm=y_mm, yaw_deg=yaw, status=ST_OK, grade=GRADE_GOOD,
-        origin_px=origin, mm_per_px=k_meas, cam_in_circle=cam,
+        origin_px=origin, mm_per_px=k_meas,
         detail={
             "score": round(score, 4), "k_height": round(k_height, 4),
             "k_meas": round(k_meas, 4),

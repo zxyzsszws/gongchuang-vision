@@ -6,10 +6,9 @@ to the configured thresholds. Protocol framing stays in ``MatchFSM``.
 import struct
 
 from ..algorithms.circle_pose import GRADE_BAD, CirclePose, solve_circle_pose
-from ..algorithms.color_detect import region_specs
-from ..algorithms.turntable import INCOMPLETE, OK, make_judge
+from ..algorithms.turntable import INCOMPLETE, OK
 from ..algorithms.types import TurntableFrame
-from ..core.protocol import (ST_NOT_READY, TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE)
+from ..core.protocol import ST_NOT_READY
 from ..core.taskplan import TaskPlanError, build_task_plan, describe
 from ..core.telemetry import log_event
 
@@ -48,12 +47,11 @@ class Job:
 
 
 class ScanJob(Job):
-    __slots__ = ("_config", "_perceive", "_logger",
+    __slots__ = ("_perceive", "_logger",
                  "attempts", "last_text", "last_found")
 
-    def __init__(self, msg, started, timeout_s, config, perceive, logger):
+    def __init__(self, msg, started, timeout_s, perceive, logger):
         super().__init__(msg, started, timeout_s)
-        self._config = config
         self._perceive = perceive
         self._logger = logger
         self.attempts = 0

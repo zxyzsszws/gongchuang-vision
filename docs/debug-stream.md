@@ -38,7 +38,6 @@ WebSocket 上有两种帧：
 | `frame` | 文本 | 每次刷新一条：这一帧的全部结构化调试信息 |
 | （二进制） | 二进制 | 每次刷新零条或一条：`frame` 对应的画面 |
 | `events` | 文本 | 有新事件时；刚连上时先补发一段历史 |
-| `config` | 文本 | 参数变了的时候；连上时的那份在 `hello.config` 里。只保留最新的一份 |
 
 **兼容规则**
 
@@ -61,7 +60,6 @@ WebSocket 上有两种帧：
       "0": {"name": "认不出", "hex": "#505050"},
       "1": {"name": "红", "hex": "#f03c3c"}
     },
-    "tasks": {"1": {"id": "scan", "name": "扫码"}},
     "statuses": {"0": "成功"}
     },
   "config": {}
@@ -74,11 +72,10 @@ WebSocket 上有两种帧：
 | `version` | int | 本文件的版本号，现为 `1` |
 | `interval_ms` | int | `frame` 的推送间隔 |
 | `labels.colors` | 对象 | 键是色号的字符串形式。`hex` 是画这个颜色用的颜色（`#rrggbb`） |
-| `labels.tasks` | 对象 | 键是任务码的字符串形式；`id` 是任务的英文标识（`scan`/`turntable`/`align`） |
 | `labels.statuses` | 对象 | 结果帧状态码的中文名 |
-| `config` | object | 视觉当前加载的全部参数，同 `config` 消息 |
+| `config` | object | 视觉当前加载的全部参数（只在这里发一次） |
 
-显示用的中文名（颜色名、任务名、状态名）都由视觉给出，网页不自己硬编码一份。
+显示用的中文名（颜色名、状态名）都由视觉给出，网页不自己硬编码一份。
 
 ### 4.2 `frame`
 
@@ -150,7 +147,7 @@ WebSocket 上有两种帧：
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `ok` | bool | 是否解出来了 |
-| `status` / `grade` | int | 结果帧的状态码；质量档 0（差）到 3（最好） |
+| `status` / `grade` | int | 结果帧的状态码；质量档 0（差）或 2（好） |
 | `x_mm` / `y_mm` / `yaw_deg` | number | 解出的位置与朝向；`ok` 为 `false` 时是 `0`，不能用 |
 | `mm_per_px` | number | 这次解算用的尺度 |
 | `origin_px` | `[x, y]` | 中间那个圆的圆心 |
@@ -199,14 +196,6 @@ WebSocket 上有两种帧：
 | `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 任务 3 缺少依据（h 为 0 或配置里没有合法 `circle.focal_px`），没有解 | |
 
 网页必须容忍表外的 `kind`：照常显示 `text`，类型标签直接写 `kind`。
-
-### 4.4 `config`
-
-```json
-{"type": "config", "config": {}}
-```
-
-`config` 是视觉当前加载的全部参数，与 `hello.config` 同形：键是配置文件里的一级段落（`camera`、`serial`、`timing`、`target`、`circle`、`turntable`、`color`、`web`、`log_dir`），值就是那一段的内容。参数在运行中改变时会再发一条（本版本没有改参数的入口，连上时收到的那份就是全部）。
 
 ## 5. 二进制帧
 

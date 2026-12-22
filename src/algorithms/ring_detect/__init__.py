@@ -17,21 +17,18 @@ from .context import (DEFAULT_ARC_MAX_AREA, DEFAULT_ARC_MAX_LEN,
                       DEFAULT_RING_MERGE_PX, DEFAULT_ROI_MIN_PX,
                       DEFAULT_SEARCH_RADIUS, DEFAULT_SEED_SEP_PX,
                       DEFAULT_SEED_TOP, DEFAULT_THRESHOLD_BLOCK,
-                      DEFAULT_THRESHOLD_C, DEFAULT_VOTE_BLUR, PALETTE,
+                      DEFAULT_THRESHOLD_C, DEFAULT_VOTE_BLUR,
                       Context, ProfileSampler, TargetObs)
-from .drawing import circle, cross, label, plot_profiles, vote_heatmap
-from .preprocess import AdaptiveThreshold, CropROI, GaussianBlur, LoadImage, MorphOpen
+from .preprocess import AdaptiveThreshold, CropROI, GaussianBlur, MorphOpen
 from .centers import (DetectRings, ExtractShortArcs, RefineCenters,
                       SampleProfiles, SelectPeaks, VoteCenters)
-from .rings import (BuildTargets, MapResultsToFullImage, PickMainTarget,
-                    pick_main)
+from .rings import BuildTargets, MapResultsToFullImage, pick_main
 
 __all__ = [
     "AlgorithmStep", "Pipeline", "Context", "TargetObs", "ProfileSampler",
-    "circle", "cross", "label", "plot_profiles", "vote_heatmap",
-    "LoadImage", "CropROI", "GaussianBlur", "AdaptiveThreshold", "MorphOpen",
+    "CropROI", "GaussianBlur", "AdaptiveThreshold", "MorphOpen",
     "ExtractShortArcs", "VoteCenters", "SelectPeaks", "RefineCenters",
-    "SampleProfiles", "DetectRings", "BuildTargets", "PickMainTarget",
+    "SampleProfiles", "DetectRings", "BuildTargets",
     "MapResultsToFullImage", "pick_main", "build_pipeline", "detect_targets",
 ]
 
@@ -75,7 +72,6 @@ def build_pipeline(cfg=None, search_radius=None) -> Pipeline:
                       cfg.get("profile_margin", DEFAULT_PROFILE_MARGIN),
                       cfg.get("ring_merge_px", DEFAULT_RING_MERGE_PX))
         | BuildTargets(cfg.get("min_rings", DEFAULT_MIN_RINGS))
-        | PickMainTarget(cfg.get("min_rings", DEFAULT_MIN_RINGS))
         | MapResultsToFullImage()
     )
 

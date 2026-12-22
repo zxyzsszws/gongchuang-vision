@@ -12,12 +12,6 @@ const YELLOW = "#ffdc3c";
 const WHITE = "#f5f5f5";
 const DIM = "#505050";
 
-function hexToRgba(hex, alpha) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
-  const n = m ? parseInt(m[1], 16) : 0x505050;
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
-}
-
 function isNum(v) {
   return typeof v === "number" && Number.isFinite(v);
 }
@@ -189,5 +183,3 @@ export function drawNotice(ctx, rect, text) {
   ctx.fillText(text, 16, 40);
   ctx.restore();
 }
-
-export { COLOR_RGB, hexToRgba };

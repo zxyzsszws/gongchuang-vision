@@ -19,10 +19,7 @@ from ..core.protocol import (CMD_REQUEST, CMD_RESULT, REQ_LEN, RES_LEN,
                              ST_BAD_REQUEST, TASK_ALIGN, TASK_SCAN,
                              TASK_TURNTABLE, TASKS, Frame)
 from ..core.telemetry import log_event
-from ..core.workers import (Message, Outcome, PoseTask, ScanJob,
-                            TurntableJob)
-
-STATES = ["SERVICE", "SAFESTOP"]
+from ..core.workers import Message, PoseTask, ScanJob, TurntableJob
 
 
 class _StateLogger(logging.LoggerAdapter):
@@ -45,7 +42,6 @@ class MatchFSM:
         self.logger = _StateLogger(logger or logging.getLogger("fsm"),
                                    {"fsm": self})
         self.state = "SERVICE"
-        self.entered_at = 0.0
         self.log_events = []
 
         self._seq = 0
@@ -102,7 +98,6 @@ class MatchFSM:
         old = self.state
         self.log_events.append((old, "->", state, now))
         self.state = state
-        self.entered_at = now
         log_event(self.logger, "TRANSITION", old=old, state=state,
                   t=round(float(now), 3))
 
@@ -234,7 +229,7 @@ class MatchFSM:
     def _start_scan(self, msg, now):
         self._job = ScanJob(
             msg, now, self._timeout_s("scan_timeout_s", 15.0),
-            self.config, self.perceive, self.logger)
+            self.perceive, self.logger)
         self._job.last_poll = now
         self._poll_job(self._job, now)
 

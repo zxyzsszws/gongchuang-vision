@@ -1,6 +1,5 @@
 """USB camera sources and fail-fast camera assembly."""
 import cv2
-import numpy as np
 
 
 class CameraError(RuntimeError):
@@ -33,16 +32,13 @@ class MultiCamera:
     def __init__(self, main, qr=None):
         self._main = main
         self._qr = qr
-        self.qr_from_main = qr is None
 
     def read(self):
         return self._main.read()
 
     def qr_read(self):
         if self._qr is None:
-            self.qr_from_main = True
             return self._main.read()
-        self.qr_from_main = False
         return self._qr.read()
 
     def release(self):

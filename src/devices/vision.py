@@ -20,7 +20,7 @@ import numpy as np
 
 from ..algorithms.color_detect import measure_regions, region_specs
 from ..algorithms.qr_decode import QrDetector
-from ..algorithms.ring_detect import detect_targets, pick_main
+from ..algorithms.ring_detect import detect_targets
 from .camera import CameraError
 
 # Overlay-only displacement threshold (pixels) for "still" display.
@@ -74,14 +74,6 @@ class VisionPerceive:
         return img
 
     @property
-    def has_qr_camera(self) -> bool:
-        return getattr(self._cam, "qr_read", None) is not None
-
-    @property
-    def qr_from_main(self) -> bool:
-        return bool(getattr(self._cam, "qr_from_main", False))
-
-    @property
     def qr_model_dir(self) -> str:
         return self._config.camera.qr_model_dir
 
@@ -116,14 +108,6 @@ class VisionPerceive:
         if self._targets_cache is None:
             self._targets_cache = detect_targets(img, self._target_cfg)
         return list(self._targets_cache)
-
-    def ring(self):
-        obs = self.targets()
-        if not obs:
-            return None
-        w, h = self.frame_size()
-        return pick_main(obs, (w / 2.0, h / 2.0),
-                         min_rings=int(self._target_cfg.get("min_rings", 3)))
 
     # ---------- FSM task entries ----------
 
