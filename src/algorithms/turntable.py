@@ -1,13 +1,16 @@
-"""转盘三个区域：判定「刚刚停止」并给出三个颜色（纯函数层，不碰 cv2）。
+"""转盘三个区域：判定「刚刚停止」并找出目标颜色所在区域（纯函数层，不碰 cv2）。
 
 ## 要回答的问题
 
-电控问的是「转盘**刚刚停止**的那一刻，1、2、3 号区域各是什么颜色」。这句话里
-有两个要求，缺一不可：
+电控问的是「转盘**刚刚停稳**的那一刻，当前 target 颜色在 1、2、3 号哪个区域」。
+这里的 ``target`` 来自扫码后暂存的两批颜色顺序（见 ``core/taskplan.py``）。
+这句话里有两个要求，缺一不可：
 
 1. **刚刚停止**——不是「此刻静止」。请求到达时转盘可能已经停了一阵，那一次
    停止要舍弃，等它再转、再停。
-2. **三个区域都要有物料**——任何一个区域空着或认不出颜色，都不能报颜色。
+2. **目标色所在区域成立**——该区域必须通过到位判据；其他两个区域空着或认不出
+   都不影响。但目标色找不到，或同时出现在多个通过判据的区域里，不能猜，按未
+   找到处理，由调用方回 ``ST_NOT_READY``。
 
 ## 为什么不需要单独写「舍弃本次停止」
 
@@ -49,28 +52,35 @@ DEFAULT_HOLD_S = 0.25
 
 # 判定结果的三种状态
 WAIT = "wait"                 # 还没判出停止，继续等
-OK = "ok"                     # 停稳且三个区域都成立
-INCOMPLETE = "incomplete"     # 停稳了，但有区域空着或认不出
+OK = "ok"                     # 停稳且目标色恰好出现在一个通过到位判据的区域
+INCOMPLETE = "incomplete"     # 停稳了，但目标色没找到或出现在多个区域
 
 
 class Verdict:
-    """一次判定的结果。``colors`` 只在 ``state == OK`` 时有意义。"""
+    """一次判定的结果。
 
-    __slots__ = ("state", "colors", "missing")
+    ``state == OK`` 时 ``region`` 是目标色所在区域号；``colors`` 是停稳时三个
+    区域的读数颜色。``state == INCOMPLETE`` 时 ``matches`` 是通过到位判据的目标
+    色区域号（空=没找到，多个=不唯一）。
+    """
 
-    def __init__(self, state, colors=(), missing=()):
+    __slots__ = ("state", "colors", "region", "matches")
+
+    def __init__(self, state, colors=(), region=None, matches=()):
         self.state = state
         self.colors = tuple(colors)
-        self.missing = tuple(missing)
+        self.region = region
+        self.matches = tuple(matches)
 
     def __repr__(self):
-        return "Verdict(%r, colors=%r, missing=%r)" % (self.state, self.colors,
-                                                       self.missing)
+        return ("Verdict(%r, colors=%r, region=%r, matches=%r)"
+                % (self.state, self.colors, self.region, self.matches))
 
     def __eq__(self, other):
         return (isinstance(other, Verdict) and self.state == other.state
                 and self.colors == other.colors
-                and self.missing == other.missing)
+                and self.region == other.region
+                and self.matches == other.matches)
 
 
 # ---------- 到位判据（接口固定，实现可换） ----------
@@ -154,7 +164,7 @@ def make_presence(cfg):
 
 
 class TurntableJudge:
-    """先看到运动、再确认静止，然后按到位判据检查三个区域。
+    """先看到运动、再确认静止，然后找出目标色所在且通过到位判据的区域。
 
     状态只有三样：``_seen_motion``（见过它转没有）、``_still_since``（从哪一刻
     开始没动）、``_snapshot``（静止段第一帧的读数）。新请求必须 ``reset()``——
@@ -183,8 +193,8 @@ class TurntableJudge:
     def seen_motion(self):
         return self._seen_motion
 
-    def feed(self, frame: TurntableFrame) -> Verdict:
-        """喂一帧，返回 ``Verdict``。"""
+    def feed(self, frame: TurntableFrame, target) -> Verdict:
+        """喂一帧，返回 ``Verdict``；``target`` 是当前要查找的颜色号。"""
         t = float(frame.t)
 
         # 门一：必须先看到它在转
@@ -214,15 +224,19 @@ class TurntableJudge:
         if t - self._still_since < self.hold_s - 1e-9:
             return Verdict(WAIT)
 
-        # 停稳确认。读数取静止段第一帧那一份（见模块说明）
+        # 停稳确认。读数取静止段第一帧那一份（见模块说明）。
+        # 只要求目标色所在区域通过到位判据；其他区域不参与判断。
+        if not self.regions:
+            return Verdict(INCOMPLETE, colors=colors)
         by_index = {region.index: region for region in self.regions}
-        missing = tuple(
+        matches = tuple(
             r.index for r in self._snapshot
-            if not self.presence.ok(r, by_index.get(r.index, self.regions[0]))
-        ) if self.regions else tuple(r.index for r in self._snapshot)
-        if missing:
-            return Verdict(INCOMPLETE, missing=missing)
-        return Verdict(OK, colors=tuple(r.color for r in self._snapshot))
+            if r.color == target
+            and r.index in by_index
+            and self.presence.ok(r, by_index[r.index]))
+        if len(matches) != 1:
+            return Verdict(INCOMPLETE, colors=colors, matches=matches)
+        return Verdict(OK, colors=colors, region=matches[0], matches=matches)
 
     def describe_frame(self, frame, verdict=None):
         """Actual values next to configured thresholds, for tuning logs."""

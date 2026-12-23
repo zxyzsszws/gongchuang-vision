@@ -16,8 +16,8 @@ import struct
 from ..algorithms.color_detect import region_specs
 from ..algorithms.turntable import make_judge
 from ..core.protocol import (CMD_REQUEST, CMD_RESULT, REQ_LEN, RES_LEN,
-                             ST_BAD_REQUEST, TASK_ALIGN, TASK_SCAN,
-                             TASK_TURNTABLE, TASKS, Frame)
+                             ST_BAD_REQUEST, ST_NOT_READY, TASK_ALIGN,
+                             TASK_SCAN, TASK_TURNTABLE, TASKS, Frame)
 from ..core.telemetry import log_event
 from ..core.workers import Message, PoseTask, ScanJob, TurntableJob
 
@@ -47,6 +47,8 @@ class MatchFSM:
         self._seq = 0
         self._bad_requests = 0
         self.last_pose = None
+        # 最近一次成功扫码得到的 [第1组, 第3组] 两批颜色顺序（任务 2 的 target 来源）。
+        self.targets = None
         self._job = None
         self._cur_req = None
         self._done_key = None
@@ -149,6 +151,13 @@ class MatchFSM:
             return self._bad(
                 f, f"任务 {task} 的载荷应为 {want} 字节，收到 {len(f.data)}", now)
 
+        if task == TASK_TURNTABLE:
+            batch, item = f.data[1], f.data[2]
+            if not (1 <= batch <= 2 and 1 <= item <= 3):
+                return self._bad(
+                    f, f"任务 2 的批次/序号应为 i=1..2、j=1..3，"
+                       f"收到 i={batch}、j={item}", now)
+
         key = (f.seq, task, bytes(f.data[1:]))
         if key == self._done_key and self._done_data is not None:
             self._resend_last(now)
@@ -219,6 +228,8 @@ class MatchFSM:
         task = job.msg.task
         self.counts[task] += 1
         self._job = None
+        if outcome.targets is not None:
+            self.targets = outcome.targets
         if outcome.event is not None:
             self.log_events.append(outcome.event)
         return self._send_result(task, outcome.status, outcome.payload,
@@ -233,14 +244,26 @@ class MatchFSM:
         self._job.last_poll = now
         self._poll_job(self._job, now)
 
-    # ---------- task 2: turntable three regions ----------
+    # ---------- task 2: target color region on turntable ----------
 
     def _start_turntable(self, msg, now):
+        batch, item = msg.payload[0], msg.payload[1]
+        if self.targets is None:
+            self.counts[TASK_TURNTABLE] += 1
+            self.log_events.append(
+                ("TURNTABLE_NO_TARGETS", batch, item, now))
+            log_event(self.logger, "TURNTABLE_NO_TARGETS", task=TASK_TURNTABLE,
+                      seq=msg.seq, i=batch, j=item,
+                      reason="还没有成功扫码得到的 targets",
+                      t=round(float(now), 3))
+            return self._send_result(TASK_TURNTABLE, ST_NOT_READY, b"",
+                                     msg.seq, now)
+        target = self.targets[batch - 1][item - 1]
         if self._judge is None:
             self._judge = self._make_judge()
         self._job = TurntableJob(
             msg, now, self._timeout_s("turntable_timeout_s", 12.0),
-            self.config, self.perceive, self.logger, self._judge)
+            self.config, self.perceive, self.logger, self._judge, target)
         self._job.last_poll = now
         self._poll_job(self._job, now)
 

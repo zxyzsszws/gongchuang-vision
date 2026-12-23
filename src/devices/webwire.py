@@ -195,16 +195,36 @@ def event_entry(entry):
         text = "任务计划自检没过，不下发：%s" % (entry[1],)
     elif kind == "SCAN_TIMEOUT":
         text = "扫码等到超时，没读到码"
-    elif kind == "PICK_COLORS":
+    elif kind == "PICK_REGION":
+        _k, target, region, colors = entry[:4]
         extra = {"task": 2, "status": 0}
-        text = "转盘停稳，三个区域的颜色：%s" % colors_text(entry[1])
+        text = "转盘停稳，目标色 %d（%s）在 %d 号区域（区域颜色：%s）" % (
+            int(target), COLOR_NAMES.get(int(target), "未知"),
+            int(region), colors_text(colors))
     elif kind == "TURNTABLE_INCOMPLETE":
+        _k, target, matches = entry[:3]
         extra = {"task": 2, "status": 1}
-        text = "转盘停稳，但这些区域没有物料或认不出颜色：%s" % (
-            " ".join("%d 号" % int(i) for i in entry[1] or ()),)
+        name = COLOR_NAMES.get(int(target), "未知")
+        if matches:
+            text = "转盘停稳，但目标色 %d（%s）同时出现在多个区域：%s，不猜" % (
+                int(target), name,
+                " ".join("%d 号" % int(i) for i in matches))
+        else:
+            text = "转盘停稳，但目标色 %d（%s）没有出现在通过到位判据的区域" % (
+                int(target), name)
+    elif kind == "TURNTABLE_NO_TARGETS":
+        _k, batch, item = entry[:3]
+        extra = {"task": 2, "status": 1}
+        text = "任务 2 请求第 %d 批第 %d 件，但还没有成功扫码得到的 targets" % (
+            int(batch), int(item))
     elif kind == "TURNTABLE_TIMEOUT":
         extra = {"task": 2, "status": 1}
-        text = "等到超时也没等到转盘的下一次停止"
+        target = entry[1] if len(entry) >= 3 else None
+        if isinstance(target, int) and not isinstance(target, bool):
+            text = "等到超时也没等到转盘停稳并出现目标色 %d（%s）" % (
+                target, COLOR_NAMES.get(target, "未知"))
+        else:
+            text = "等到超时也没等到转盘的下一次停止"
     elif kind == "POSE":
         _k, x, y, yaw, grade = entry[:5]
         extra = {"x_mm": finite(x), "y_mm": finite(y), "yaw_deg": finite(yaw)}

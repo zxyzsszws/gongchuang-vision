@@ -163,7 +163,7 @@ WebSocket 上有两种帧：
   "type": "events",
   "replay": false,
   "events": [
-    {"id": 57, "t": 3.42, "kind": "RESULT", "text": "任务 2 转盘三区域颜色 → 成功（echo_seq=17）",
+    {"id": 57, "t": 3.42, "kind": "RESULT", "text": "任务 2 转盘目标区域 → 成功（echo_seq=17）",
      "task": 2, "status": 0, "echo_seq": 17}
   ]
 }
@@ -189,9 +189,10 @@ WebSocket 上有两种帧：
 | `PROTOCOL_MISMATCH` | 连续不合法，进入安全停止 | |
 | `PLAN` / `PLAN_REJECTED` / `PLAN_UNUSABLE` | 任务计划装配成功 / 内容不合法 / 自检没过 | |
 | `SCAN_TIMEOUT` | 扫码等到超时 | |
-| `PICK_COLORS` | 转盘停稳，三个区域都认出了颜色 | |
-| `TURNTABLE_INCOMPLETE` | 转盘停稳，但有区域没有物料或认不出 | |
-| `TURNTABLE_TIMEOUT` | 等不到转盘的下一次停止 | |
+| `PICK_REGION` | 转盘停稳，目标色恰好出现在一个通过到位判据的区域 | |
+| `TURNTABLE_INCOMPLETE` | 转盘停稳，但目标色没找到或同时出现在多个区域 | |
+| `TURNTABLE_TIMEOUT` | 等到超时也没等到符合条件的转盘停止/目标色 | |
+| `TURNTABLE_NO_TARGETS` | 任务 2 请求到来时还没有成功扫码得到 targets | |
 | `POSE` / `POSE_FAIL` | 任务 3 解算成功 / 失败 | 成功时带 `x_mm`、`y_mm`、`yaw_deg` |
 | `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 任务 3 缺少依据（h 为 0 或配置里没有合法 `circle.focal_px`），没有解 | |
 

@@ -20,7 +20,8 @@ const pendingImages = new Map();
 const COLOR_SWATCH = { 1: "#f03c3c", 2: "#fac83c", 3: "#7878fa", 4: "#3cdc3c",
                        5: "#c8c8c8", 6: "#3ce6e6" };
 const BAD_KINDS = new Set(["BAD_REQUEST", "PROTOCOL_MISMATCH", "POSE_FAIL",
-                           "POSE_NO_HEIGHT", "POSE_NO_FOCAL", "TURNTABLE_INCOMPLETE"]);
+                           "POSE_NO_HEIGHT", "POSE_NO_FOCAL", "TURNTABLE_INCOMPLETE",
+                           "TURNTABLE_NO_TARGETS"]);
 
 // ---------- 小工具 ----------
 

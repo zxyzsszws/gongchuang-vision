@@ -1,4 +1,4 @@
-"""串口帧编解码 + V2.4.0 的命令与任务码（文档 `docs/protocol.md`）。
+"""串口帧编解码 + V2.5.0 的命令与任务码（文档 `docs/protocol.md`）。
 
 帧结构：
 
@@ -50,7 +50,7 @@ CMD_RESULT = 0x0011        # 视觉→电控：测量结果（即应答）
 
 # ---------- 任务码（对应文档「表 1-6 任务码一览」） ----------
 TASK_SCAN = 1           # 扫码，取 16 字节任务计划
-TASK_TURNTABLE = 2      # 转盘上 1、2、3 号区域此刻各是哪个颜色
+TASK_TURNTABLE = 2      # 转盘停稳后，当前 target 颜色所在区域号
 TASK_ALIGN = 3          # 由三个共线圆解出车身在 circle sys 里的 (x, y) 与 yaw
 
 TASKS = (TASK_SCAN, TASK_TURNTABLE, TASK_ALIGN)
@@ -58,14 +58,14 @@ TASKS = (TASK_SCAN, TASK_TURNTABLE, TASK_ALIGN)
 # 请求的数据段长度（含任务码那 1 字节）。文档「表 1-6」的「请求长度」列。
 REQ_LEN = {
     TASK_SCAN: 1,           # 任务码
-    TASK_TURNTABLE: 1,      # 任务码
+    TASK_TURNTABLE: 3,      # 任务码 + i(1) + j(1)
     TASK_ALIGN: 5,          # 任务码 + l(2) + h(2)
 }
 
 # 结果的数据段长度（含 echo_seq、任务码、状态那 3 字节）。文档「表 1-6」。
 RES_LEN = {
     TASK_SCAN: 19,          # 3 + 16 字节任务计划
-    TASK_TURNTABLE: 6,      # 3 + 三个区域的颜色各 1 字节
+    TASK_TURNTABLE: 4,      # 3 + 目标色所在区域号 1 字节
     TASK_ALIGN: 9,          # 3 + x(2) + y(2) + yaw(2)
 }
 

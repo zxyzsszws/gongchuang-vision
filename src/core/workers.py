@@ -25,12 +25,13 @@ class Message:
 class Outcome:
     """Final result of a task job."""
 
-    __slots__ = ("status", "payload", "event")
+    __slots__ = ("status", "payload", "event", "targets")
 
-    def __init__(self, status, payload=b"", event=None):
+    def __init__(self, status, payload=b"", event=None, targets=None):
         self.status = status
         self.payload = payload
         self.event = event
+        self.targets = targets
 
 
 class Job:
@@ -90,7 +91,8 @@ class ScanJob(Job):
             log_event(self._logger, "PLAN", plan=describe(plan),
                       status=plan.status, elapsed_s=round(elapsed, 3),
                       timeout_s=timeout_s, attempts=self.attempts)
-            return Outcome(0, plan.to_bytes(), ("PLAN", describe(plan), now))
+            return Outcome(0, plan.to_bytes(), ("PLAN", describe(plan), now),
+                           targets=(plan.batch1_colors, plan.batch2_colors))
 
         if elapsed >= timeout_s:
             log_event(self._logger, "SCAN_TIMEOUT",
@@ -111,16 +113,17 @@ class ScanJob(Job):
 
 
 class TurntableJob(Job):
-    __slots__ = ("_config", "_perceive", "_logger", "_judge",
+    __slots__ = ("_config", "_perceive", "_logger", "_judge", "_target",
                  "last_frame_desc", "last_motion")
 
     def __init__(self, msg, started, timeout_s, config, perceive, logger,
-                 judge):
+                 judge, target):
         super().__init__(msg, started, timeout_s)
         self._config = config
         self._perceive = perceive
         self._logger = logger
         self._judge = judge
+        self._target = int(target)
         self.last_frame_desc = None
         self.last_motion = None
         judge.reset()
@@ -141,7 +144,7 @@ class TurntableJob(Job):
         if got is not None:
             readings, motion = got
             frame = TurntableFrame(t=now, readings=readings, motion=motion)
-            verdict = self._judge.feed(frame)
+            verdict = self._judge.feed(frame, self._target)
             desc = self._judge.describe_frame(frame, verdict)
             self.last_frame_desc = desc
             self.last_motion = motion
@@ -149,8 +152,9 @@ class TurntableJob(Job):
             if (verdict.state != "wait" or self.last_log is None
                     or now - self.last_log >= 0.25):
                 self.last_log = now
-                log_event(self._logger, "TURNTABLE_FRAME", frame=desc,
-                          motion=motion, threshold=self._thresholds(),
+                log_event(self._logger, "TURNTABLE_FRAME", target=self._target,
+                          frame=desc, motion=motion,
+                          threshold=self._thresholds(),
                           readings=[{
                               "index": r.index, "color": r.color,
                               "fraction": r.fraction,
@@ -163,24 +167,28 @@ class TurntableJob(Job):
                           elapsed_s=round(elapsed, 3),
                           timeout_s=self.timeout_s)
             if verdict.state == OK:
-                log_event(self._logger, "PICK_COLORS", colors=verdict.colors,
+                log_event(self._logger, "PICK_REGION", target=self._target,
+                          region=verdict.region, colors=verdict.colors,
                           frame=desc, threshold=self._thresholds(),
                           elapsed_s=round(elapsed, 3),
                           timeout_s=self.timeout_s)
-                return Outcome(0, bytes(verdict.colors),
-                               ("PICK_COLORS", verdict.colors, now))
+                return Outcome(0, bytes((verdict.region,)),
+                               ("PICK_REGION", self._target, verdict.region,
+                                verdict.colors, now))
             if verdict.state == INCOMPLETE:
                 log_event(self._logger, "TURNTABLE_INCOMPLETE",
-                          missing=verdict.missing, frame=desc,
+                          target=self._target, matches=verdict.matches,
+                          colors=verdict.colors, frame=desc,
                           threshold=self._thresholds(),
                           elapsed_s=round(elapsed, 3),
                           timeout_s=self.timeout_s)
                 return Outcome(ST_NOT_READY, b"",
-                               ("TURNTABLE_INCOMPLETE", verdict.missing, now))
+                               ("TURNTABLE_INCOMPLETE", self._target,
+                                verdict.matches, now))
 
         elapsed = now - self.started
         if elapsed >= self.timeout_s:
-            log_event(self._logger, "TURNTABLE_TIMEOUT",
+            log_event(self._logger, "TURNTABLE_TIMEOUT", target=self._target,
                       elapsed_s=round(elapsed, 3),
                       timeout_s=self.timeout_s,
                       seen_motion=self._judge.seen_motion,
@@ -188,7 +196,7 @@ class TurntableJob(Job):
                       last_frame=self.last_frame_desc,
                       threshold=self._thresholds())
             return Outcome(ST_NOT_READY, b"",
-                           ("TURNTABLE_TIMEOUT", now))
+                           ("TURNTABLE_TIMEOUT", self._target, now))
         return None
 
 

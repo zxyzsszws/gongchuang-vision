@@ -1,11 +1,11 @@
 """模拟电控串口工具：独立于 src/，不导入项目任何代码。
 
-按 docs/protocol.md 的 V2.4.0 帧格式向视觉单元发送请求并等待结果帧，
+按 docs/protocol.md 的 V2.5.0 帧格式向视觉单元发送请求并等待结果帧，
 收发的每个字节都打印出来，便于联调时核对。
 
 用法示例：
     python tools/mock_controller.py --port COM3 --task scan
-    python tools/mock_controller.py --port COM3 --task turntable --timeout 15
+    python tools/mock_controller.py --port COM3 --task turntable --batch 1 --item 2
     python tools/mock_controller.py --port COM3 --task pose --l 100 --height 500
     python tools/mock_controller.py --port COM3 --task all --interval 1.0
     python tools/mock_controller.py --port COM3 --raw 01
@@ -136,12 +136,16 @@ class StreamDecoder:
 # ---------------------------------------------------------------------------
 # 请求构造与结果解析
 # ---------------------------------------------------------------------------
-def build_request(task, l=None, height=None):
+def build_request(task, l=None, height=None, batch=None, item=None):
     """返回 REQUEST 帧的 data（含 1 字节任务码）。"""
     if task == TASK_SCAN:
         return bytes((TASK_SCAN,))
     if task == TASK_TURNTABLE:
-        return bytes((TASK_TURNTABLE,))
+        batch_val = 1 if batch is None else int(batch)
+        item_val = 1 if item is None else int(item)
+        if not (1 <= batch_val <= 2 and 1 <= item_val <= 3):
+            raise ValueError("--batch 必须在 1..2，--item 必须在 1..3")
+        return bytes((TASK_TURNTABLE, batch_val, item_val))
     if task == TASK_POSE:
         l_val = 0 if l is None else int(l)
         h_val = 0 if height is None else int(height)
@@ -158,6 +162,8 @@ def describe_request(data):
         return "空请求"
     task = data[0]
     name = TASK_NAMES.get(task, f"未知任务({task})")
+    if task == TASK_TURNTABLE and len(data) >= 3:
+        return f"task={task}({name}) i={data[1]} j={data[2]}"
     if task == TASK_POSE and len(data) >= 5:
         l_val, h_val = struct.unpack("<HH", data[1:5])
         return f"task={task}({name}) l={l_val} h={h_val}"
@@ -185,9 +191,8 @@ def describe_result(data):
             lines.append(f"  批次2 颜色={list(c2)} 粗加工环号={list(r2)} "
                          f"暂存环号={list(r2_stage)}")
             lines.append(f"  校验字节=0x{plan_status:02x}")
-    elif task == TASK_TURNTABLE and len(body) >= 3 and status == ST_OK:
-        lines.append("  区域1/2/3 = " + " / ".join(
-            f"{c}({COLOR_NAMES.get(c, '?')})" for c in body[:3]))
+    elif task == TASK_TURNTABLE and len(body) >= 1 and status == ST_OK:
+        lines.append(f"  目标色所在区域 = {body[0]}")
     elif task == TASK_POSE and len(body) >= 6 and status == ST_OK:
         x_mm, y_mm, yaw_raw = struct.unpack("<hhh", body[:6])
         yaw_deg = yaw_raw / 10.0
@@ -243,9 +248,9 @@ class MockController:
         return seq, r_data
 
     def request(self, task, l=None, height=None, timeout=None, seq=None,
-                wait=True):
+                wait=True, batch=None, item=None):
         """发送一个任务请求；wait=True 时等待并打印结果帧。"""
-        req = build_request(task, l=l, height=height)
+        req = build_request(task, l=l, height=height, batch=batch, item=item)
         seq = self._next_seq() if seq is None else int(seq) & 0xFF
         raw = encode_frame(seq, CMD_REQUEST, req)
         self.ser.write(raw)
@@ -298,6 +303,10 @@ def main(argv=None):
                     help="等待一帧结果的超时时间（秒）")
     ap.add_argument("--task", choices=["scan", "turntable", "pose", "all"],
                     default="scan", help="要发送的任务；all 依次发三个任务")
+    ap.add_argument("--batch", type=int, default=None,
+                    help="任务2的第几批 i（1..2，缺省 1）")
+    ap.add_argument("--item", type=int, default=None,
+                    help="任务2该批第几次 j（1..3，缺省 1）")
     ap.add_argument("--l", type=int, default=None, help="任务3的 l（mm）")
     ap.add_argument("--height", type=int, default=None, help="任务3的相机高度 h（mm）")
     ap.add_argument("--repeat", type=int, default=1, help="重复次数")
@@ -315,6 +324,8 @@ def main(argv=None):
 
     if args.list:
         print("任务码: 1=scan 2=turntable 3=pose")
+        print("任务2请求带 --batch i --item j（1-based）")
+        print("示例: python tools/mock_controller.py --port COM3 --task turntable --batch 1 --item 2")
         print("示例: python tools/mock_controller.py --port COM3 --task pose --l 100 --height 500")
         return 0
 
@@ -352,6 +363,7 @@ def main(argv=None):
                 first = i == 0 and task == tasks[0]
                 seq, result = ctl.request(
                     task, l=args.l, height=args.height,
+                    batch=args.batch, item=args.item,
                     seq=args.seq if first else None,
                     wait=not args.no_wait)
                 if not args.no_wait and result is None:

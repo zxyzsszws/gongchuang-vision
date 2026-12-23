@@ -47,7 +47,7 @@ python3 -m src.main
 > **待复测**：串口帧格式为 `A5 | data_length(2B) | seq | CRC8 |
 > cmd_id(2B) | data | CRC16`，命令集按 `docs/protocol.md` 为
 > **完全按需应答**：只剩 `0x0010`（请求）与 `0x0011`（结果）两条命令，用任务码
-> 区分扫码（1）、转盘取料点颜色（2）、车身位姿（3）。状态机只剩 `SERVICE`/`SAFESTOP`。
+> 区分扫码（1）、转盘目标色所在区域（2）、车身位姿（3）。状态机只剩 `SERVICE`/`SAFESTOP`。
 
 ## 4. 尚未完成（上赛场前必须做）
 
@@ -61,8 +61,8 @@ python3 -m src.main
 3. **相机焦距未现场标定**：`config/default.yaml` 里 `circle.focal_px` 当前值是占位/估计值（380.0），
    需按实际相机高度与尺度实测核对；标定值不准时任务 3（三圆位姿）的半径过滤或
    尺度校验会拦下并回 `ST_NOT_READY`，或给出按比例偏的位置。把 `circle.focal_px`
-   设为空或非正时程序照常启动，但任务 3 一律回 `ST_NOT_READY`。任务 2（转盘三区域
-   颜色）是像素域的，不受焦距影响。现场需按 README §6 用 `tools/calibrate_measure.py`
+   设为空或非正时程序照常启动，但任务 3 一律回 `ST_NOT_READY`。任务 2（转盘目标色
+   所在区域）是像素域的，不受焦距影响。现场需按 README §6 用 `tools/calibrate_measure.py`
    实测并用打印值更新 `circle.focal_px`。
 4. **串口未接**：`serial.port` 默认 `/dev/uav_acm`，需按实际主控连接确认（Linux 下也可能
    是 `/dev/ttyTHS1` 或 `/dev/ttyUSB0` 之类）。联调以 `docs/protocol.md` 为准；更早的
