@@ -14,9 +14,16 @@
 
 ## 为什么不需要单独写「舍弃本次停止」
 
-判定被拆成两道门：**先必须看到它在转，再判它静止**。请求到达时转盘如果已经
-停着，就永远等不到「运动 → 静止」这个跳变，自然不会作答——「舍弃」是这两道门
-的推论，不是另一条分支。
+判定被拆成两个状态：**先必须在 move 状态，再切到 still 状态**。请求到达时转盘
+如果已经停着，就永远等不到「move → still」这个跳变，自然不会作答——「舍弃」
+是这两道门的推论，不是另一条分支。
+
+状态初始为 still（还没见过运动）。状态切换有回差和保持时间：
+
+- **still → move**：``motion >= motion_on`` 连续维持 ``move_hold_s`` 秒才切到 move；
+  短于这个时间的单帧尖峰不切换。
+- **move → still**：``motion < motion_off`` 连续维持 ``hold_s`` 秒且读数颜色不变才
+  切到 still；处于 ``[motion_off, motion_on)`` 回差带时保持当前状态。
 
 ## 运动信号用三区域主色块色号掩膜差
 
@@ -53,6 +60,7 @@ DEFAULT_MIN_INSIDE_RATIO = 0.95
 DEFAULT_MOTION_ON = 2.0
 DEFAULT_MOTION_OFF = 1.0
 DEFAULT_HOLD_S = 0.25
+DEFAULT_MOVE_HOLD_S = 0.1
 
 # 判定结果的三种状态
 WAIT = "wait"                 # 还没判出停止，继续等
@@ -170,26 +178,33 @@ def make_presence(cfg):
 class TurntableJudge:
     """先看到运动、再确认静止，然后找出目标色所在且通过到位判据的区域。
 
-    状态只有三样：``_seen_motion``（见过它转没有）、``_still_since``（从哪一刻
-    开始没动）、``_snapshot``（静止段第一帧的读数）。新请求必须 ``reset()``——
+    状态是 ``_moving``（当前 move / still）以及 ``_move_since`` / ``_still_since``
+    （当前状态切换条件从哪一刻开始满足）、``_snapshot``（静止段第一帧的读数）。
+    ``_seen_motion`` 表示本次请求是否真正进入过 move。新请求必须 ``reset()``——
     同一个 FSM 会复用同一个判定器，上一次的结论不能带过来。
     """
 
     def __init__(self, regions, presence, motion_on=DEFAULT_MOTION_ON,
-                 motion_off=DEFAULT_MOTION_OFF, hold_s=DEFAULT_HOLD_S):
+                 motion_off=DEFAULT_MOTION_OFF, hold_s=DEFAULT_HOLD_S,
+                 move_hold_s=DEFAULT_MOVE_HOLD_S):
         self.regions = tuple(regions)
         self.presence = presence
         self.motion_on = float(motion_on)
         self.motion_off = float(motion_off)
         self.hold_s = float(hold_s)
+        self.move_hold_s = float(move_hold_s)
         if self.motion_off >= self.motion_on:
             raise ValueError(
                 "motion_off 必须小于 motion_on，否则没有回差，"
                 "motion 在门限附近抖动时会一直判成在转")
+        if self.hold_s < 0 or self.move_hold_s < 0:
+            raise ValueError("hold_s / move_hold_s 不能为负数")
         self.reset()
 
     def reset(self):
+        self._moving = False
         self._seen_motion = False
+        self._move_since = None
         self._still_since = None
         self._snapshot = None
 
@@ -201,16 +216,23 @@ class TurntableJudge:
         """喂一帧，返回 ``Verdict``；``target`` 是当前要查找的颜色号。"""
         t = float(frame.t)
 
-        # 门一：必须先看到它在转
-        if frame.motion >= self.motion_on:
-            self._seen_motion = True
-            self._still_since = None
-            self._snapshot = None
-            return Verdict(WAIT)
-        if not self._seen_motion:
+        # 门一：当前是 still，motion 必须连续维持 move_hold_s 才算进入 move。
+        if not self._moving:
+            if frame.motion >= self.motion_on:
+                if self._move_since is None:
+                    self._move_since = t
+                if t - self._move_since < self.move_hold_s - 1e-9:
+                    return Verdict(WAIT)
+                self._moving = True
+                self._seen_motion = True
+                self._move_since = None
+                self._still_since = None
+                self._snapshot = None
+                return Verdict(WAIT)
+            self._move_since = None
             return Verdict(WAIT)
 
-        # 门二：motion 回落到静止门限以下才开始计时
+        # 门二：当前是 move，motion 回落到静止门限以下才开始计时。
         if frame.motion >= self.motion_off:
             self._still_since = None
             self._snapshot = None
@@ -228,7 +250,9 @@ class TurntableJudge:
         if t - self._still_since < self.hold_s - 1e-9:
             return Verdict(WAIT)
 
-        # 停稳确认。读数取静止段第一帧那一份（见模块说明）。
+        # 停稳确认，状态切到 still。读数取静止段第一帧那一份（见模块说明）。
+        self._moving = False
+        self._move_since = None
         # 只要求目标色所在区域通过到位判据；其他区域不参与判断。
         if not self.regions:
             return Verdict(INCOMPLETE, colors=colors)
@@ -254,18 +278,23 @@ class TurntableJudge:
             presence = "centroid"
         still_s = (0.0 if self._still_since is None
                    else max(0.0, float(frame.t) - self._still_since))
+        move_s = (0.0 if self._move_since is None
+                  else max(0.0, float(frame.t) - self._move_since))
+        state = "move" if self._moving else "still"
         regions_txt = " ".join(
             "R%d:color=%d frac=%.3f runner_up=%d/%.3f inside=%.3f"
             % (r.index, r.color, r.fraction, r.runner_up,
                r.runner_up_fraction, r.inside_ratio)
             for r in frame.readings)
-        state = "wait" if verdict is None else verdict.state
+        verdict_state = "wait" if verdict is None else verdict.state
         return ("turntable t=%.2f motion=%.3f [motion_on=%.3f motion_off=%.3f] "
-                "seen_motion=%s still_s=%.2f [hold_s=%.2f] presence=%s "
+                "state=%s move_s=%.2f [move_hold_s=%.2f] seen_motion=%s "
+                "still_s=%.2f [hold_s=%.2f] presence=%s "
                 "regions=[%s] verdict=%s"
                 % (frame.t, frame.motion, self.motion_on, self.motion_off,
-                   self._seen_motion, still_s, self.hold_s, presence,
-                   regions_txt, state))
+                   state, move_s, self.move_hold_s, self._seen_motion,
+                   still_s, self.hold_s, presence,
+                   regions_txt, verdict_state))
 
 
 def make_judge(cfg, regions):
@@ -276,4 +305,5 @@ def make_judge(cfg, regions):
         make_presence(cfg),
         motion_on=cfg.get("motion_on", DEFAULT_MOTION_ON),
         motion_off=cfg.get("motion_off", DEFAULT_MOTION_OFF),
-        hold_s=cfg.get("hold_s", DEFAULT_HOLD_S))
+        hold_s=cfg.get("hold_s", DEFAULT_HOLD_S),
+        move_hold_s=cfg.get("move_hold_s", DEFAULT_MOVE_HOLD_S))

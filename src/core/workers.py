@@ -151,7 +151,8 @@ class TurntableJob(Job):
         t = self._config.turntable
         return {
             "motion_on": t.motion_on, "motion_off": t.motion_off,
-            "hold_s": t.hold_s, "presence": t.presence,
+            "hold_s": t.hold_s, "move_hold_s": t.move_hold_s,
+            "presence": t.presence,
             "min_fraction": t.min_fraction,
             "max_runner_up": t.max_runner_up,
             "min_inside_ratio": t.min_inside_ratio,

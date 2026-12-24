@@ -63,6 +63,7 @@ class TurntableConfig:
     motion_on: float
     motion_off: float
     hold_s: float
+    move_hold_s: float
     motion_roi: object = None
 
     def as_judge_dict(self):
@@ -74,6 +75,7 @@ class TurntableConfig:
             "motion_on": self.motion_on,
             "motion_off": self.motion_off,
             "hold_s": self.hold_s,
+            "move_hold_s": self.move_hold_s,
         }
 
 
@@ -161,6 +163,7 @@ class Config:
                 motion_on=float(tur.get("motion_on", 2.0)),
                 motion_off=float(tur.get("motion_off", 1.0)),
                 hold_s=float(tur.get("hold_s", 0.1)),
+                move_hold_s=float(tur.get("move_hold_s", 0.1)),
                 motion_roi=tur.get("motion_roi"),
             ),
             color=ColorConfig(

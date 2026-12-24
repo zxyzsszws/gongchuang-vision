@@ -170,12 +170,13 @@ CropROI | GaussianBlur | AdaptiveThreshold | MorphOpen
 
 三个区域是画在**画面**上的固定圆（`turntable.regions`：1 号 (770,644)、2 号 (495,231)、3 号 (997,205)，半径 85px，按标注图量出）。取料时相机悬停不动，所以「1 号区域」永远是画面里同一个圆，与相机离地多高无关——**任务 2 整条路都在像素域，不需要相机外参**。任务 3 使用配置里的 `circle.focal_px`；运行时不再加载 `image_to_robot` / `homography` 外参，调试流里的 `scale.mm_per_px` 保留为 `null`。
 
-判定拆成两道门：
+判定维护 still / move 两个状态（新请求从 still 开始），切换带回差和保持时间：
 
-1. **先必须看到它在转**：motion ≥ `motion_on` 才算「见过运动」。
-2. **再确认它静止**：motion < `motion_off` 持续 `hold_s` 秒，且这三个区域读到的颜色不变。
+1. **still → move**：motion ≥ `motion_on` 连续维持 `move_hold_s` 秒才切到 move；短于这个时间的尖峰不改变状态。
+2. **move → still**：motion < `motion_off` 连续维持 `hold_s` 秒，且这三个区域读到的颜色不变，才切到 still 并作答。
+3. motion 落在 `[motion_off, motion_on)` 回差带时保持当前状态不变。
 
-「请求到达时转盘如果已经停着，那一次不算数，要等它再转、再停」不是单独写的分支，而是这两道门的推论：没见过运动，就永远等不到「运动 → 静止」这个跳变。所以等待上限要按「一整圈加一次停留」来估——实测两次停止之间转 4~5 秒，缺省超时 12 秒。
+「请求到达时转盘如果已经停着，那一次不算数，要等它再转、再停」不是单独写的分支，而是这两个状态的推论：没进入过 move，就永远等不到「move → still」这个跳变。所以等待上限要按「一整圈加一次停留」来估——实测两次停止之间转 4~5 秒，缺省超时 12 秒。
 
 运动信号用**三区域主色块色号掩膜的帧间变化**：每帧把三个区域圆内各自主导色（主色块）的像素置为该色号（1~6）、其他位置置 0，缩成一张色号图 `small`，`motion = small 与 prev_small 色号或有无不同的像素数 / 三个区域圆总像素数 × 100`（0~100 的百分比）。转盘在转时主色块位置或颜色变化，`motion` 显著升高；停稳后色号图基本不变，它接近 0。像素记色号而不只是 1，所以新物料占据同一圆、颜色变了也会算变化。三个区域都认不出主色时保留上一帧 `motion` 与 `prev_small`，不把「没看到色块」当成静止；重新看到主色块且色号与之前不同时按整区变化计（100），避免旧掩膜只剩边缘时新物料刚进入 motion 突然掉下去。`turntable.motion_roi` 可以把掩膜限定在转盘矩形内，把机械臂等无关区域排除在外。
 
@@ -253,7 +254,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 | `timing` | 与协议表 1-12 一一对应：`frame_interval_ms` 主循环/取帧轮询间隔、`scan_timeout_s` 扫码超时、`turntable_timeout_s` 转盘超时、`max_bad_requests` 连续不合法上限 |
 | `target` | 主圆检出参数（链式单路径，全部键见上文「主圆检测」一节）：`search_radius` 半径搜索范围（像素）、`min_rings` 至少几圈才认作靶、`roi` 取框、`gaussian_*` / `open_*` 预处理、`threshold_block`/`threshold_c` 自适应阈值、`min_dark`/`min_drop` 认环、`arc_*` 短弧筛选、`seed_*` 投票取峰、`profile_*` / `vote_blur` / `peak_rel` / `refine_*` / `ring_merge_px` |
 | `circle` | 三圆位姿：`r_mm` 三个圆外圈的实际半径、**`spacing_mm` 相邻圆心距**、`focal_px` 焦距换算到像素（任务 3 必须为正；缺失、非正或非法时任务 3 回 `ST_NOT_READY`，可写 `null`）、`radius_tol` 半径过滤容差 thr、`spacing_tol` 间距相对容差、`collinear_tol_px` 共线容差、`scale_tol` 尺度一致性上限、`diff_x/diff_y/diff_z` machine 原点相对 body 原点的偏移 |
-| `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 主色块色号掩膜变化百分比门限、`hold_s` 静止要保持多久、`motion_roi` motion 掩膜只看哪一块 |
+| `turntable` | 任务 2 的全部参数：`regions` 三个区域在画面里的圆心与半径（像素）、`presence` 到位判据（`fraction`/`containment`/`centroid`）、`min_fraction`/`max_runner_up`/`min_inside_ratio` 三个判据各自的门限、`motion_on`/`motion_off` 主色块色号掩膜变化百分比门限、`hold_s` move→still 要保持多久、`move_hold_s` still→move 要维持多久、`motion_roi` motion 掩膜只看哪一块 |
 | `color` | `hsv_table` 1-6 号颜色的 HSV [下限,上限]（OpenCV H 范围 0-180，一个色号可以给多段）——**现场光照下必调** |
 | `log_dir` | 结构化运行日志目录，产出 `run_<日期_时间>_<毫秒>.jsonl`；完整生效配置写入日志，终端只打印关键摘要 |
 | `web` | 网页调试流（只读，不弹窗口，只在请求解算帧时推送）：`port` 端口（缺省 `8765`；设 `0` 不开启）、`host` 监听网卡（缺省 `0.0.0.0`）、`interval_ms` 网页判断空闲/无数据的参考间隔、`jpeg_quality` / `max_width` 推给网页的图片压缩质量与最长边上限 |
@@ -263,7 +264,7 @@ X × Y = Z，是标准右手系。四个坐标系两两之间只有平移，唯�
 1. **量三个圆**：外圈实际半径填进 `circle.r_mm`，相邻圆心距填进 `circle.spacing_mm`。**这两个数是位姿精度的根**：填错时位置整体按比例偏，而且不报错。同时确认三个圆在画面里的像素半径不低于 2px——太小则相对误差被放大。
 2. **量三个区域**：在标注图上读出 1、2、3 号区域的圆心与半径（像素），填进 `turntable.regions`。缺省值是按现有标注图量的：1 号 (770,644)、2 号 (495,231)、3 号 (997,205)，半径 85。**换镜头、换相机高度、换分辨率都要重量**——区域是画面上的固定圆。
 3. **标颜色表**：对着真实物料逐色取样，填 `color.hsv_table`。六个色号是 1 红、2 黄、3 蓝、4 绿、5 黑、6 浅蓝。注意三点：红色在色相环上跨 0，要给两段；蓝与浅蓝的分界按实测放在色相 103/104（藏青 105~116、青蓝 92~103）；黄色物料有亮面与米色两种，饱和度下限要放低。
-4. **标 motion 门限**：让转盘转起来再停下，运行 `python -m src.main` 后在 `web.port` 的网页上看任务 2 的 motion 实时折线图（虚线是当前 `motion_on` / `motion_off`），并对照 `logs/` 里记录的实测 motion（0~100 百分比），把 `turntable.motion_on` / `motion_off` 调到「转着明显高于、停着明显低于」的位置。机械臂在画面里动时，把 `turntable.motion_roi` 设成转盘范围。
+4. **标 motion 门限与保持时间**：让转盘转起来再停下，运行 `python -m src.main` 后在 `web.port` 的网页上看任务 2 的 motion 实时折线图（虚线是当前 `motion_on` / `motion_off`），并对照 `logs/` 里记录的实测 motion（0~100 百分比），把 `turntable.motion_on` / `motion_off` 调到「转着明显高于、停着明显低于」的位置；再按噪声尖峰持续时间调 `move_hold_s`（still→move 要维持多久）和 `hold_s`（move→still 要维持多久）。机械臂在画面里动时，把 `turntable.motion_roi` 设成转盘范围。
 5. **量转盘停机时长**：据此确认 `timing.turntable_timeout_s` 是否盖得住「一整圈加一次停留」——请求到达时转盘若已经停着，要等下一次停止。缺省 12s，现场要实测。
 6. **标相机焦距（任务 3 必做，否则一直答不出位姿）**：用 `tools/calibrate_measure.py` 在画面上量一段已知长度：
    ```bash

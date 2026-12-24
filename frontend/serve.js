@@ -38,5 +38,5 @@ http.createServer((req, res) => {
     res.end(data);
   });
 }).listen(PORT, "0.0.0.0", () => {
-  console.log(`frontend: http://127.0.0.1:${PORT}/  (Ctrl-C 停止)`);
+  console.log(`frontend: http://0.0.0.0:${PORT}/  (Ctrl-C 停止)`);
 });

@@ -1,7 +1,7 @@
 # 单一正常运行模式：相机 + 串口按需应答；调试画面通过 web.port 推送给 frontend/。
 camera:
   main_index: "meta/color detect1.mp4"              # 主摄 USB 索引
-  qr_index: "meta/circle location2.mp4"                # 扫码相机索引；与 main_index 相同则复用主摄
+  qr_index: "meta/qr detect.mp4"                # 扫码相机索引；与 main_index 相同则复用主摄
   qr_model_dir: ""                                                                            # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
   width: 1600
   height: 1300
@@ -69,9 +69,10 @@ turntable:
   min_fraction: 0.25
   max_runner_up: 0.10
   min_inside_ratio: 0.95
-  motion_on: 2.0
-  motion_off: 1.0
+  motion_on: 10.0
+  motion_off: 3.0
   hold_s: 0.1
+  move_hold_s: 0.1
   motion_roi: null
 
 # 物料颜色分割（1 红 2 黄 3 蓝 4 绿 5 黑 6 浅蓝，OpenCV H 0~180）
