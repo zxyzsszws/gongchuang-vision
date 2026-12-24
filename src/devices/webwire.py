@@ -61,17 +61,10 @@ def _same_target(a, b):
 # ---------- PreviewData -> frame message ----------
 
 
-def _region_entry(region, reading, shift, still):
+def _region_entry(region, reading):
     reading = reading or None
     ok = reading is not None and reading.color > 0
     inside = float(reading.inside_ratio or 0.0) if ok else 0.0
-    if shift is None:
-        move = None
-    else:
-        try:
-            move = finite((float(shift[0]) ** 2 + float(shift[1]) ** 2) ** 0.5)
-        except (TypeError, ValueError, IndexError):
-            move = None
     return {
         "index": int(region.index),
         "center": pair(region.center),
@@ -82,10 +75,6 @@ def _region_entry(region, reading, shift, still):
         "runner_up_fraction": float(reading.runner_up_fraction or 0.0) if ok else 0.0,
         "inside_ratio": inside,
         "blob_center": pair(reading.blob_center) if ok and inside > 0 else None,
-        "shift_px": pair(shift) if shift is not None else None,
-        "move_px": move,
-        "still_s": still if isinstance(still, (int, float)) and not isinstance(
-            still, bool) and still >= 0 else None,
     }
 
 
@@ -122,7 +111,6 @@ def build_frame(data, seq, t, fps):
     note = data.note or None
     has_image = note is None
     by_index = {r.index: r for r in data.readings}
-    shift, still = data.region_shift or {}, data.region_still_s or {}
     boxes = []
     for text, pts in data.qr_boxes or ():
         try:
@@ -154,9 +142,7 @@ def build_frame(data, seq, t, fps):
         "targets": [_target_entry(target, data.main is not None
                                   and _same_target(target, data.main))
                     for target in data.targets],
-        "regions": [_region_entry(region, by_index.get(region.index),
-                                  shift.get(region.index),
-                                  still.get(region.index))
+        "regions": [_region_entry(region, by_index.get(region.index))
                     for region in data.regions],
         "qr": {"text": data.qr_text if isinstance(data.qr_text, str) else None,
                "boxes": boxes},

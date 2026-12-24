@@ -15,9 +15,8 @@ is empty); task 3 still runs it. The returned ``SolvedFrame`` is shared by the
 task decision and the debug stream, so the same image is never decoded or
 measured a second time.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
-import time
 
 import cv2
 import numpy as np
@@ -26,9 +25,6 @@ from ..algorithms.color_detect import color_mask, measure_regions, region_specs
 from ..algorithms.qr_decode import QrDetector
 from ..algorithms.ring_detect import detect_targets
 from .camera import CameraError
-
-# Overlay-only displacement threshold (pixels) for "still" display.
-OVERLAY_STILL_PX = 1.0
 
 # 任务 2 的 motion 用一张缩小后的三区域主色块色号图来算。
 MOTION_SMALL_SIZE = (400, 325)
@@ -49,8 +45,6 @@ class SolvedFrame:
     focal_px: float | None = None
     qr_text: str | None = None
     qr_boxes: tuple = ()
-    region_shift: dict = field(default_factory=dict)
-    region_still_s: dict = field(default_factory=dict)
     note: str | None = None
 
 
@@ -76,14 +70,9 @@ class VisionPerceive:
         self._motion_region_area = 0
 
         # Display/context state (never part of task decisions).
-        self.last_readings = ()
         self.last_qr_text = None
         self.last_qr_boxes = ()
         self.last_qr_found = 0
-        self.overlay_shift = {}
-        self.overlay_still_s = {}
-        self._ov_prev_readings = None
-        self._ov_still_since = {}
 
     # ---------- frames ----------
 
@@ -170,16 +159,12 @@ class VisionPerceive:
                    if with_targets else ())
         readings = measure_regions(img, self._regions, self._hsv_table)
         motion = self._motion(img, readings)
-        self.last_readings = readings
-        self._track_overlay_motion(readings)
         h, w = img.shape[:2]
         return SolvedFrame(
             source="main", frame=img, frame_size=(int(w), int(h)),
             targets=targets, readings=readings, motion=motion,
             regions=tuple(self._regions), focal_px=self.focal_px,
             qr_text=self.last_qr_text, qr_boxes=self.last_qr_boxes,
-            region_shift=dict(self.overlay_shift),
-            region_still_s=dict(self.overlay_still_s),
         )
 
     def _motion(self, img, readings):
@@ -295,29 +280,3 @@ class VisionPerceive:
             self._motion_region_shape = shape
             self._motion_region_area = int(cv2.countNonZero(small))
         return self._motion_region_area
-
-    # ---------- display-only region motion ----------
-
-    def _track_overlay_motion(self, readings):
-        now = time.monotonic()
-        prev = self._ov_prev_readings or {}
-        self._ov_prev_readings = {r.index: r for r in readings}
-        shift, still = {}, {}
-        for r in readings:
-            p = prev.get(r.index)
-            d = None
-            if (p is not None and r.color > 0 and p.color == r.color
-                    and r.inside_ratio > 0 and p.inside_ratio > 0):
-                d = (float(r.blob_center[0] - p.blob_center[0]),
-                     float(r.blob_center[1] - p.blob_center[1]))
-            shift[r.index] = d
-            if d is None:
-                still[r.index] = None
-                self._ov_still_since.pop(r.index, None)
-                continue
-            if float(np.hypot(d[0], d[1])) >= OVERLAY_STILL_PX:
-                self._ov_still_since[r.index] = now
-            else:
-                self._ov_still_since.setdefault(r.index, now)
-            still[r.index] = now - self._ov_still_since[r.index]
-        self.overlay_shift, self.overlay_still_s = shift, still

@@ -288,8 +288,7 @@ function renderTables(frame) {
       : "-";
     return `<div class="region"><div class="region-main">` +
       `<span class="region-name">${r.index} 号区域</span>${color}</div>` +
-      `<div class="region-sub">占比 ${val(r.fraction, 3)} · 第二名 ${runner} · ` +
-      `移动 ${num(r.move_px, 1, "px")} · 静止 ${num(r.still_s, 2, "s")}</div>` +
+      `<div class="region-sub">占比 ${val(r.fraction, 3)} · 第二名 ${runner}</div>` +
       note + `</div>`;
   }).join("") : `<div class="na">当前没有在量转盘区域</div>`;
 

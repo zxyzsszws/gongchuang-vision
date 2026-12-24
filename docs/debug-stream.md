@@ -101,8 +101,7 @@ WebSocket 上有两种帧：
     {
       "index": 1, "center": [770.0, 644.0], "radius": 85.0,
       "color": 1, "fraction": 0.84, "runner_up": 0, "runner_up_fraction": 0.0,
-      "inside_ratio": 1.0, "blob_center": [770.0, 644.0],
-      "shift_px": [3.2, -1.1], "move_px": 3.4, "still_s": 0.0
+      "inside_ratio": 1.0, "blob_center": [770.0, 644.0]
     }
   ],
   "qr": {"text": "452+321+254+312", "boxes": []},
@@ -139,9 +138,6 @@ WebSocket 上有两种帧：
 | `regions[].runner_up` / `runner_up_fraction` | | 占比第二大的色号及其占比 |
 | `regions[].inside_ratio` | number | 该色最大连通块落在圆内的比例 |
 | `regions[].blob_center` | `[x, y]` 或 null | 该色最大连通块的质心 |
-| `regions[].shift_px` | `[dx, dy]` 或 null | 相对上一条 `frame` 移动了多少像素 |
-| `regions[].move_px` | number 或 null | `shift_px` 的长度 |
-| `regions[].still_s` | number 或 null | 已经静止了多久 |
 | `qr` | object | 二维码，见下三行 |
 | `qr.text` | string 或 null | 解码出的文本。`source` 为 `"qr"` 时就是这一帧的解码结果；为 `"main"` 时是最近一次扫码结果 |
 | `qr.boxes` | [对象] | 与 `qr.text` 对应的二维码框；`source` 为 `"qr"` 时坐标相对这一帧画面 |

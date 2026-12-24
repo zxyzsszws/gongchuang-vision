@@ -103,7 +103,7 @@ export function drawFrame(ctx, frame, rect, image) {
     }
   }
 
-  // 转盘三个区域：圆、读数、位移与静止时长
+  // 转盘三个区域：圆与读数
   for (const r of frame.regions || []) {
     const known = r.color > 0;
     circle(r.center, r.radius, known ? COLOR_RGB[r.color] || WHITE : DIM, 2);
@@ -111,10 +111,6 @@ export function drawFrame(ctx, frame, rect, image) {
     const top = `R${r.index} ${known ? `c${r.color} ${fmt(r.fraction, 2)}` : "-"}`;
     label(top, r.center[0] - r.radius, r.center[1] - r.radius - 6,
           known ? COLOR_RGB[r.color] || WHITE : DIM);
-    const move = isNum(r.move_px) ? `${r.move_px.toFixed(1)}px` : "-";
-    const still = isNum(r.still_s) ? `${r.still_s.toFixed(2)}s` : "-";
-    label(`move ${move}  still ${still}`, r.center[0] - r.radius,
-          r.center[1] + r.radius + 16, known ? COLOR_RGB[r.color] || WHITE : DIM);
   }
 
   // 位姿（最近一次解算）

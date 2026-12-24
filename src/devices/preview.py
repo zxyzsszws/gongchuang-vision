@@ -25,8 +25,6 @@ class PreviewData:
     hud: list = field(default_factory=list)
     pose: object = None
     qr_boxes: tuple = ()
-    region_shift: dict = field(default_factory=dict)
-    region_still_s: dict = field(default_factory=dict)
     note: str | None = None
     source: str = "main"
     task: int | None = None
@@ -107,8 +105,6 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         pose=(pose if pose is not None else
               (getattr(fsm, "last_pose", None) if is_main else None)),
         qr_boxes=tuple(solved.qr_boxes or ()),
-        region_shift=dict(solved.region_shift or {}),
-        region_still_s=dict(solved.region_still_s or {}),
         note=solved.note,
         task=task,
         motion=motion,
