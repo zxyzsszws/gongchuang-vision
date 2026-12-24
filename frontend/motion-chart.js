@@ -1,4 +1,4 @@
-// 任务 2 的 motion（帧差）实时折线图。
+// 任务 2 的 motion（三区域主色块掩膜变化百分比）实时折线图。
 // 数据来自 frame.motion（与任务 2 判据同源），门限来自 hello.config.turntable；
 // 不依赖项目里任何其它文件。
 

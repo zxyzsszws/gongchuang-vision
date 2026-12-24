@@ -20,13 +20,16 @@ import time
 import cv2
 import numpy as np
 
-from ..algorithms.color_detect import measure_regions, region_specs
+from ..algorithms.color_detect import color_mask, measure_regions, region_specs
 from ..algorithms.qr_decode import QrDetector
 from ..algorithms.ring_detect import detect_targets
 from .camera import CameraError
 
 # Overlay-only displacement threshold (pixels) for "still" display.
 OVERLAY_STILL_PX = 1.0
+
+# 任务 2 的 motion 用一张缩小后的三区域主色块二值图来算。
+MOTION_SMALL_SIZE = (400, 325)
 
 
 @dataclass
@@ -65,6 +68,8 @@ class VisionPerceive:
         self._frame_new = False
         self._prev_small = None
         self._last_motion = 0.0
+        self._motion_region_shape = None
+        self._motion_region_area = 0
 
         # Display/context state (never part of task decisions).
         self.last_readings = ()
@@ -151,7 +156,7 @@ class VisionPerceive:
         img = self._read()
         targets = tuple(detect_targets(img, self._target_cfg))
         readings = measure_regions(img, self._regions, self._hsv_table)
-        motion = self._motion(img)
+        motion = self._motion(img, readings)
         self.last_readings = readings
         self._track_overlay_motion(readings)
         h, w = img.shape[:2]
@@ -164,25 +169,102 @@ class VisionPerceive:
             region_still_s=dict(self.overlay_still_s),
         )
 
-    def _motion(self, img):
+    def _motion(self, img, readings):
+        """三区域主色块二值图相对上一帧的变化百分比（0~100）。
+
+        small 是缩小后的二值图：每个区域圆内当前主色块（主导色像素）置 1，
+        其他位置全为 0。motion = small 与 prev_small 不同的像素数 /
+        三个区域圆的总像素数 * 100，范围 0~100，与原来的 motion_on=2.0 /
+        motion_off=1.0 门限量级一致。三个区域都认不出主色时没有可比较的色块，
+        保留上一帧 motion，避免把「没看到色块」误判成「停住」。
+        """
         if not self._frame_new:
             return self._last_motion
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        roi = self._motion_roi
-        if roi:
-            x1, y1, x2, y2 = (int(v) for v in roi)
-            gray = gray[max(0, y1):max(0, y2), max(0, x1):max(0, x2)]
-        if gray.size == 0:
+        mask = self._region_color_mask(img, readings)
+        if mask is None:
             return self._last_motion
-        small = cv2.resize(gray, (400, 325), interpolation=cv2.INTER_AREA)
+        small = cv2.resize(mask, MOTION_SMALL_SIZE, interpolation=cv2.INTER_NEAREST)
         if self._prev_small is None or self._prev_small.shape != small.shape:
             self._prev_small = small
             self._last_motion = 0.0
             return 0.0
-        diff = float(cv2.absdiff(small, self._prev_small).mean())
+        changed = int(cv2.countNonZero(cv2.absdiff(small, self._prev_small)))
+        area = self._region_area(img.shape[:2])
+        diff = (changed * 100.0 / area) if area > 0 else 0.0
         self._prev_small = small
         self._last_motion = diff
         return diff
+
+    def _region_color_mask(self, img, readings):
+        """三个区域里各自主色块置 1、其他位置置 0；一个主色块都看不到时返回 None。"""
+        h, w = img.shape[:2]
+        mask = np.zeros((h, w), np.uint8)
+        by_index = {r.index: r for r in readings}
+        for region in self._regions:
+            reading = by_index.get(region.index)
+            if reading is None or reading.color <= 0:
+                continue
+            entry = self._hsv_table.get(reading.color)
+            if not entry:
+                continue
+            cx, cy = region.center
+            rad = max(1, int(round(region.radius)))
+            x0, x1 = max(0, int(round(cx)) - rad - 1), min(w, int(round(cx)) + rad + 2)
+            y0, y1 = max(0, int(round(cy)) - rad - 1), min(h, int(round(cy)) + rad + 2)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+            m = color_mask(hsv, entry)
+            if m is None:
+                continue
+            circle = np.zeros((y1 - y0, x1 - x0), np.uint8)
+            cv2.circle(circle, (int(round(cx)) - x0, int(round(cy)) - y0),
+                       rad, 255, -1)
+            m = cv2.bitwise_and(m, circle)
+            if cv2.countNonZero(m) == 0:
+                continue
+            sub = mask[y0:y1, x0:x1]
+            sub[m > 0] = 1
+        if self._motion_roi:
+            self._clip_roi(mask)
+        return mask if cv2.countNonZero(mask) > 0 else None
+
+    def _clip_roi(self, mask):
+        """配置了 turntable.motion_roi 时，只保留矩形内的像素。"""
+        try:
+            x1, y1, x2, y2 = (int(v) for v in self._motion_roi)
+        except (TypeError, ValueError):
+            return
+        h, w = mask.shape[:2]
+        x1, x2 = max(0, min(w, x1)), max(0, min(w, x2))
+        y1, y2 = max(0, min(h, y1)), max(0, min(h, y2))
+        if x2 <= x1 or y2 <= y1:
+            mask[:] = 0
+            return
+        if y1 > 0:
+            mask[:y1, :] = 0
+        if y2 < h:
+            mask[y2:, :] = 0
+        if x1 > 0:
+            mask[:, :x1] = 0
+        if x2 < w:
+            mask[:, x2:] = 0
+
+    def _region_area(self, shape):
+        """三个区域圆在 small 图上的总像素数（预计算并缓存）。"""
+        if self._motion_region_shape != shape or self._motion_region_area <= 0:
+            full = np.zeros(shape, np.uint8)
+            for region in self._regions:
+                cx, cy = region.center
+                rad = max(1, int(round(region.radius)))
+                cv2.circle(full, (int(round(cx)), int(round(cy))), rad, 1, -1)
+            if self._motion_roi:
+                self._clip_roi(full)
+            small = cv2.resize(full, MOTION_SMALL_SIZE,
+                               interpolation=cv2.INTER_NEAREST)
+            self._motion_region_shape = shape
+            self._motion_region_area = int(cv2.countNonZero(small))
+        return self._motion_region_area
 
     # ---------- display-only region motion ----------
 

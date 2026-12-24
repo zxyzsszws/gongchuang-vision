@@ -88,7 +88,7 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
     task = getattr(solved, "task", None)
     if not isinstance(task, int) or isinstance(task, bool):
         task = None
-    # 帧差是任务 2 的判据；其它任务的帧不把它当任务 2 的 motion 展示。
+    # motion 是任务 2 的判据；其它任务的帧不把它当任务 2 的 motion 展示。
     motion = getattr(solved, "motion", None) if is_main and task in (None, 2) else None
     targets = list(solved.targets) if is_main else []
     cx, cy = w / 2.0, h / 2.0

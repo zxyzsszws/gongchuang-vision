@@ -18,11 +18,13 @@
 停着，就永远等不到「运动 → 静止」这个跳变，自然不会作答——「舍弃」是这两道门
 的推论，不是另一条分支。
 
-## 运动信号用帧差，不用颜色占比
+## 运动信号用三区域主色块掩膜差
 
-颜色占比一变就说明画面在动，但它认不出某个物料时会一直是 0，判不出「在转」。
-帧差只看画面变没变，与颜色分割无关：认不出颜色也照样知道转盘在动。所以这里
-用帧差做运动门，颜色读数只作为停止时的第二道确认。
+``VisionPerceive`` 每帧把三个区域圆内各自主色块置 1、其余置 0，缩成二值图
+``small``，再算它与上一帧 ``prev_small`` 不同像素占三个区域圆总像素的百分比
+作为 ``motion``（0~100）。转盘在转时主色块位置变化，``motion`` 大；停住时
+二值图基本不变，``motion`` 接近 0。三个区域都认不出主色时保留上一帧 ``motion``，
+不把「没看到主色块」当成静止。颜色读数同时作为停止时的第二道确认。
 
 ## 结果取静止段第一帧
 
@@ -43,9 +45,9 @@ from .types import RegionReading, RegionSpec, TurntableFrame
 DEFAULT_MIN_FRACTION = 0.25
 DEFAULT_MAX_RUNNER_UP = 0.10
 DEFAULT_MIN_INSIDE_RATIO = 0.95
-# 帧差门限。5 帧/秒的录像里整幅帧差：转着 2.2~8.0、停着 0.4~1.4，而且三段
-# 录像之间差别很大；真机 20ms 一帧，两个数都会小得多。这两个门限必须现场重新
-# 标定，配置里另有一份带 motion_roi 的参考值。
+# motion 门限，单位是三区域主色块二值图相对上一帧的变化百分比（0~100）。
+# 5 帧/秒录像上转着大约 9~27、停着大约 0.1~1.8（停稳切换瞬间偶有接近 2），
+# 真机 20ms 一帧时停留更长，门限必须现场用折线图重新标定。
 DEFAULT_MOTION_ON = 2.0
 DEFAULT_MOTION_OFF = 1.0
 DEFAULT_HOLD_S = 0.25
@@ -181,7 +183,7 @@ class TurntableJudge:
         if self.motion_off >= self.motion_on:
             raise ValueError(
                 "motion_off 必须小于 motion_on，否则没有回差，"
-                "帧差在门限附近抖动时会一直判成在转")
+                "motion 在门限附近抖动时会一直判成在转")
         self.reset()
 
     def reset(self):
@@ -206,7 +208,7 @@ class TurntableJudge:
         if not self._seen_motion:
             return Verdict(WAIT)
 
-        # 门二：帧差回落到静止门限以下才开始计时
+        # 门二：motion 回落到静止门限以下才开始计时
         if frame.motion >= self.motion_off:
             self._still_since = None
             self._snapshot = None
@@ -217,7 +219,7 @@ class TurntableJudge:
             self._still_since = t
             self._snapshot = frame.readings
         elif colors != tuple(r.color for r in self._snapshot):
-            # 帧差停了但读数还在变：转盘在爬行，或者物料正在进出区域。重新计时。
+            # motion 停了但读数还在变：转盘在爬行，或者物料正在进出区域。重新计时。
             self._still_since = t
             self._snapshot = frame.readings
 
