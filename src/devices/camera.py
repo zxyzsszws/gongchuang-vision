@@ -7,7 +7,7 @@ class CameraError(RuntimeError):
 
 
 class USBCamera:
-    def __init__(self, index, width, height):
+    def __init__(self, index, width, height, fps=30.0):
         self._index = index
         self._cap = cv2.VideoCapture(int(index) if str(index).isdigit() else index)
         if not self._cap.isOpened():
@@ -16,6 +16,7 @@ class USBCamera:
         self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
+        self._cap.set(cv2.CAP_PROP_FPS, float(fps))
 
     def read(self):
         ok, frame = self._cap.read()
@@ -56,11 +57,11 @@ class CameraFactory:
 
     def create(self):
         cam = self._config.camera
-        main = USBCamera(cam.main_index, cam.width, cam.height)
+        main = USBCamera(cam.main_index, cam.width, cam.height, cam.fps)
         if cam.qr_index is None or cam.qr_index == cam.main_index:
             return main
         try:
-            qr = USBCamera(cam.qr_index, cam.width, cam.height)
+            qr = USBCamera(cam.qr_index, cam.width, cam.height, cam.fps)
         except Exception:
             main.release()
             raise

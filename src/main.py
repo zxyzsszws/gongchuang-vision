@@ -107,7 +107,8 @@ def _print_startup(cfg, log_path, app):
     else:
         web_text = "启动失败（端口 %s 不可用）" % web.port
     print("[启动] 视觉应答服务")
-    print("  主摄: %s（%dx%d）" % (cam.main_index, cam.width, cam.height))
+    print("  主摄: %s（%dx%d @ %g fps）" % (
+        cam.main_index, cam.width, cam.height, cam.fps))
     print("  扫码相机: %s" % qr_text)
     print("  串口: %s @ %s" % (cfg.serial.port, cfg.serial.baudrate))
     print("  网页调试: %s" % web_text)

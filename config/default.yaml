@@ -5,6 +5,7 @@ camera:
   qr_model_dir: ""                                                                            # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
   width: 1600
   height: 1300
+  fps: 30
 
 serial:
   port: "/dev/uav_acm"

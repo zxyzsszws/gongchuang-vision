@@ -15,6 +15,7 @@ class CameraConfig:
     qr_model_dir: str
     width: int
     height: int
+    fps: float = 30.0
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class Config:
                 qr_model_dir=cam.get("qr_model_dir", ""),
                 width=int(cam.get("width", 1600)),
                 height=int(cam.get("height", 1300)),
+                fps=float(cam.get("fps", 30.0)),
             ),
             serial=SerialConfig(
                 port=str(ser.get("port", "")),
