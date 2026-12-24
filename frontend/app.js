@@ -15,7 +15,14 @@ const state = {
   imageSeq: -1,
   events: [],
   motionSamples: [],    // 任务 2 的 {t, motion}，只保留最近一个时间窗口
+  stateName: "idle",
+  stateDetail: "",
+  stale: false,
   staleTimer: null,
+};
+const STATE_LABELS = {
+  idle: "未连接", connecting: "连接中…", open: "已连接",
+  reconnecting: "连接断开，正在重试", error: "连不上",
 };
 // 文档约定：frame 的 JSON 与图片谁先谁后不保证。图片先到就先存着，等 frame 来配对
 const pendingImages = new Map();
@@ -31,13 +38,21 @@ const num = (v, digits = 2, unit = "") =>
   typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) + unit : "-";
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-function setState(name, detail) {
+function renderState() {
   const el = $("state");
-  el.className = "state " + name;
-  el.textContent = {
-    idle: "未连接", connecting: "连接中…", open: "已连接",
-    reconnecting: "连接断开，正在重试", error: "连不上",
-  }[name] + (detail ? `（${detail}）` : "");
+  el.className = "state " + state.stateName;
+  const detail = [
+    state.stateDetail,
+    state.stale ? "一段时间没有新画面：空闲时没有视觉请求就不推送" : "",
+  ].filter(Boolean).join("；");
+  el.textContent = (STATE_LABELS[state.stateName] || state.stateName) +
+    (detail ? `（${detail}）` : "");
+}
+function setState(name, detail) {
+  state.stateName = name;
+  state.stateDetail = detail || "";
+  state.stale = false;
+  renderState();
 }
 
 function colorName(id) {
@@ -50,9 +65,6 @@ function statusName(code) {
   return state.hello?.labels?.statuses?.[String(code)] || (code === undefined ? "-" : `状态 ${code}`);
 }
 
-function rows(...pairs) {
-  return pairs.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("");
-}
 const na = (v, text = "-") => (v === null || v === undefined
   ? `<span class="na">${text}</span>` : String(v));
 
@@ -168,9 +180,16 @@ function handleImage({ seq, blob }) {
 /** 一段时间没有任何消息就把连接标成「没有数据」，但不断开。 */
 function armStale() {
   clearTimeout(state.staleTimer);
+  if (state.stale) {
+    state.stale = false;
+    renderState();
+  }
   const wait = Math.max(3000, 6 * (state.hello?.interval_ms || 100));
   state.staleTimer = setTimeout(() => {
-    if (state.conn) $("state").textContent += "（一段时间没有新画面：空闲时没有视觉请求就不推送）";
+    if (state.conn) {
+      state.stale = true;
+      renderState();
+    }
   }, wait);
 }
 
@@ -234,7 +253,7 @@ function renderHud(lines) {
 
 function renderTables(frame) {
   const sourceLabel = { main: "主摄", qr: "扫码" };
-  $("status").querySelector("tbody").innerHTML = rows(
+  const stats = [
     ["帧", frame ? `${frame.seq}` : "-"],
     ["画面来源", frame ? (sourceLabel[frame.source] || frame.source || "-") : "-"],
     ["推送速率", num(frame?.fps, 1, " 帧/秒")],
@@ -242,11 +261,13 @@ function renderTables(frame) {
     ["画面尺寸", frame?.frame_size ? frame.frame_size.join(" × ") : "-"],
     ["焦距", frame ? na(frame.scale.focal_px === null ? null
       : num(frame.scale.focal_px, 1, " 像素"), "未配置") : "-"],
-  );
+  ];
+  $("status").innerHTML = stats.map(([k, v]) =>
+    `<div class="stat"><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
 
   const regions = frame?.regions || [];
   const [fw, fh] = frame?.frame_size || [];
-  $("regions").querySelector("tbody").innerHTML = regions.length ? regions.map((r) => {
+  $("regions").innerHTML = regions.length ? regions.map((r) => {
     const known = r.color > 0;
     // 认不出颜色时占比、第二名都没有意义：一律写 -，不写 0——「量到是 0」与
     // 「没认出来」是两回事
@@ -260,24 +281,25 @@ function renderTables(frame) {
       || r.center[0] - r.radius >= fw || r.center[1] + r.radius <= 0
       || r.center[1] - r.radius >= fh);
     const note = outside
-      ? `<tr><td></td><td class="na">这个区域整个在画面外。区域坐标是按别的画面尺寸量的，要按现在 ${fw} × ${fh} 的画面重新量</td></tr>`
+      ? `<div class="region-note na">这个区域整个在画面外。区域坐标是按别的画面尺寸量的，要按现在 ${fw} × ${fh} 的画面重新量</div>`
       : "";
-    return `<tr><td>${r.index} 号区域 颜色</td><td>${color}</td></tr>` + note +
-      rows(
-        ["　圆内占比", val(r.fraction, 3)],
-        ["　第二名", known && r.runner_up ? `${esc(colorName(r.runner_up))} ${num(r.runner_up_fraction, 3)}` : "-"],
-        ["　相对上一帧移动", num(r.move_px, 1, " 像素")],
-        ["　已静止", num(r.still_s, 2, " 秒")],
-      );
-  }).join("") : `<tr><td colspan="2" class="na">当前没有在量转盘区域</td></tr>`;
+    const runner = known && r.runner_up
+      ? `${esc(colorName(r.runner_up))} ${num(r.runner_up_fraction, 3)}`
+      : "-";
+    return `<div class="region"><div class="region-main">` +
+      `<span class="region-name">${r.index} 号区域</span>${color}</div>` +
+      `<div class="region-sub">占比 ${val(r.fraction, 3)} · 第二名 ${runner} · ` +
+      `移动 ${num(r.move_px, 1, "px")} · 静止 ${num(r.still_s, 2, "s")}</div>` +
+      note + `</div>`;
+  }).join("") : `<div class="na">当前没有在量转盘区域</div>`;
 
   const pose = frame?.pose;
   $("pose").className = "box" + (pose ? "" : " none");
   $("pose").textContent = !pose ? "还没有解算过"
     : pose.ok
-      ? `x = ${num(pose.x_mm, 1, " 毫米")}\ny = ${num(pose.y_mm, 1, " 毫米")}\nyaw = ${num(pose.yaw_deg, 1, "°")}\n` +
-        `质量 ${pose.grade} / 3　尺度 ${num(pose.mm_per_px, 4)} 毫米/像素\n` +
-        `任务 3 最近一次解算结果`
+      ? `x ${num(pose.x_mm, 1, " 毫米")} · y ${num(pose.y_mm, 1, " 毫米")} · ` +
+        `yaw ${num(pose.yaw_deg, 1, "°")}\n` +
+        `质量 ${pose.grade}/3 · 尺度 ${num(pose.mm_per_px, 4)} 毫米/像素 · 任务 3 最近结果`
       : `没有解出来：${esc(statusName(pose.status))}`;
 
   const parts = [];
