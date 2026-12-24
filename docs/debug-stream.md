@@ -87,10 +87,12 @@ WebSocket 上有两种帧：
   "t": 3.42,
   "fps": 9.8,
   "source": "main",
+  "task": 2,
   "has_image": true,
   "note": null,
   "frame_size": [1600, 1300],
   "scale": {"mm_per_px": null, "focal_px": 380.0},
+  "motion": 1.25,
   "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0", "1600x1300  fps=9.8  src=main"],
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
@@ -114,12 +116,14 @@ WebSocket 上有两种帧：
 | `t` | int/float | 视觉主循环时钟（秒） |
 | `fps` | number | 最近解算帧的实际推送速率，不是相机的帧率 |
 | `source` | string | 这一帧来自哪台相机：`"main"` 主摄（任务 2/3），`"qr"` 扫码相机（任务 1） |
+| `task` | int 或 null | 触发这一帧的请求任务码：`1` 扫码、`2` 转盘目标区域、`3` 三圆位姿；没有任务上下文时为 `null` |
 | `has_image` | bool | 为 `false` 时这一帧没有图片，网页自己画一张底图 |
 | `note` | string 或 null | `has_image` 为 `false` 的原因，例如 `"image encoding failed"` |
 | `frame_size` | `[w, h]` 或 null | 画面尺寸（像素）。**所有坐标都在这个尺寸下**；没有画面时为 `null` |
 | `scale` | object | 标定参数，见下两行 |
 | `scale.mm_per_px` | number 或 null | 保留字段：当前运行时不再加载像素→毫米外参，恒为 `null` |
 | `scale.focal_px` | number 或 null | 来自配置 `circle.focal_px`（焦距换算到像素）；未配置或非正就是 `null` |
+| `motion` | number 或 null | 这一帧的帧差（灰度缩小后的平均绝对差），与任务 2 停止判据同源；只有任务 2 的主摄帧有值，扫码帧、任务 3 帧为 `null`。门限见 `hello.config.turntable.motion_on` / `motion_off` |
 | `hud` | [string] | 面板文字，全是 ASCII，网页左上角浮层原样显示 |
 | `targets` | [对象] | 这一帧检出的同心圆靶，按外圈半径从大到小；`source` 为 `"qr"` 时为空数组 |
 | `targets[].center` | `[x, y]` | 圆心 |

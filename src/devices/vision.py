@@ -36,6 +36,7 @@ class SolvedFrame:
     source: str
     frame: object
     frame_size: tuple
+    task: int | None = None
     targets: tuple = ()
     readings: tuple = ()
     motion: float | None = None

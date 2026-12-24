@@ -29,6 +29,8 @@ class PreviewData:
     region_still_s: dict = field(default_factory=dict)
     note: str | None = None
     source: str = "main"
+    task: int | None = None
+    motion: float | None = None
 
 
 def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
@@ -83,6 +85,11 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
     h, w = canvas.shape[:2]
     source = getattr(solved, "source", "main")
     is_main = source == "main"
+    task = getattr(solved, "task", None)
+    if not isinstance(task, int) or isinstance(task, bool):
+        task = None
+    # 帧差是任务 2 的判据；其它任务的帧不把它当任务 2 的 motion 展示。
+    motion = getattr(solved, "motion", None) if is_main and task in (None, 2) else None
     targets = list(solved.targets) if is_main else []
     cx, cy = w / 2.0, h / 2.0
     min_rings = int(config.target.get("min_rings", 3))
@@ -103,6 +110,8 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         region_shift=dict(solved.region_shift or {}),
         region_still_s=dict(solved.region_still_s or {}),
         note=solved.note,
+        task=task,
+        motion=motion,
     )
     data.hud = hud_lines(config, data, fsm, fps)
     return data

@@ -22,6 +22,14 @@ class Message:
         self.task, self.seq, self.payload = task, seq, payload
 
 
+def _tag_task(solved, task):
+    """Attach the request task code to a solved frame before publishing it."""
+    try:
+        solved.task = task
+    except (AttributeError, TypeError):
+        pass
+
+
 class Outcome:
     """Final result of a task job."""
 
@@ -65,6 +73,7 @@ class ScanJob(Job):
         solved = None
         if solver is not None:
             solved = solver()
+            _tag_task(solved, self.msg.task)
             text = solved.qr_text
         else:
             text = self._perceive.qr()
@@ -154,6 +163,7 @@ class TurntableJob(Job):
         got = None
         if solver is not None:
             solved = solver()
+            _tag_task(solved, self.msg.task)
             if self._publish is not None:
                 self._publish(solved, now)
             got = (solved.readings, solved.motion)
@@ -262,6 +272,7 @@ class PoseTask:
         solved = None
         if solver is not None:
             solved = solver()
+            _tag_task(solved, msg.task)
             targets = list(solved.targets or ())
             frame_size = solved.frame_size
         else:

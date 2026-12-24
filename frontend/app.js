@@ -1,6 +1,7 @@
 // 页面逻辑：连上视觉、收消息、把画面与各张表更新出来。
 import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js";
 import { drawFrame, drawNotice, fitRect } from "./overlay.js";
+import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");
@@ -13,6 +14,7 @@ const state = {
   image: null,          // 最近一张解好的图
   imageSeq: -1,
   events: [],
+  motionSamples: [],    // 任务 2 的 {t, motion}，只保留最近一个时间窗口
   staleTimer: null,
 };
 // 文档约定：frame 的 JSON 与图片谁先谁后不保证。图片先到就先存着，等 frame 来配对
@@ -73,6 +75,7 @@ async function doConnect() {
   state.frame = null;
   state.image = null;
   state.events = [];
+  state.motionSamples = [];
   state.conn = connect(buildUrls(host).ws, {
     onState: setState,
     onMessage: handleMessage,
@@ -100,6 +103,7 @@ function handleMessage(msg) {
     case "hello": {
       state.hello = msg;
       state.events = [];                 // 每次连接都是全新的开始
+      state.motionSamples = [];
       $("event-count").textContent = "";
       if (msg.version > 1) {
         console.warn("视觉端的调试流版本更新，部分内容可能显示不全", msg.version);
@@ -107,6 +111,7 @@ function handleMessage(msg) {
       break;
     }
     case "frame":
+      recordMotion(msg);
       state.frame = msg;
       armStale();
       break;
@@ -124,6 +129,26 @@ function handleMessage(msg) {
       break;                              // 不认识的消息：忽略
   }
   render();
+}
+
+/** 把任务 2 的 motion 样本收进滚动窗口；别的帧不混进来。 */
+function recordMotion(frame) {
+  if (!frame || frame.source !== "main") return;
+  if (frame.task !== undefined && frame.task !== null && frame.task !== 2) return;
+  if (!Number.isFinite(frame.motion) || !Number.isFinite(frame.t)) return;
+  const samples = state.motionSamples;
+  const last = samples[samples.length - 1];
+  if (last && frame.t < last.t - 1e-6) samples.length = 0;   // 视觉时钟重置
+  const minT = frame.t - MOTION_WINDOW_S;
+  while (samples.length && samples[0].t < minT) samples.shift();
+  samples.push({ t: frame.t, motion: frame.motion });
+  if (samples.length > 2000) samples.splice(0, samples.length - 2000);
+}
+
+function motionThresholds() {
+  const t = state.hello?.config?.turntable;
+  const read = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  return { on: read(t?.motion_on), off: read(t?.motion_off) };
 }
 
 function handleImage({ seq, blob }) {
@@ -273,6 +298,18 @@ function renderTables(frame) {
     parts.push(`${label}：${esc(frame.qr.text)}`);
   }
   $("targets").innerHTML = parts.join("<br>");
+
+  const samples = state.motionSamples;
+  const last = samples[samples.length - 1];
+  const th = motionThresholds();
+  $("motion-now").textContent = last
+    ? `当前 ${num(last.motion, 3)} · 最近 ${MOTION_WINDOW_S} 秒`
+    : "等待任务 2 的帧";
+  $("motion-on").textContent = `motion_on ${num(th.on, 2)}`;
+  $("motion-off").textContent = `motion_off ${num(th.off, 2)}`;
+  drawMotionChart($("motion-chart"), samples, {
+    thresholds: th, windowS: MOTION_WINDOW_S,
+  });
 
   const log = $("events");
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;

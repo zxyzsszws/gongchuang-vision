@@ -134,17 +134,22 @@ def build_frame(data, seq, t, fps):
     source = getattr(data, "source", "main")
     if source not in ("main", "qr"):
         source = "main"
+    task = getattr(data, "task", None)
+    if not isinstance(task, int) or isinstance(task, bool):
+        task = None
     return {
         "type": "frame",
         "seq": int(seq),
         "t": finite(t),
         "fps": finite(fps),
         "source": source,
+        "task": task,
         "has_image": has_image,
         "note": note if not has_image else None,
         "frame_size": [w, h] if (w and h and has_image) else None,
         "scale": {"mm_per_px": None,
                   "focal_px": finite(data.focal_px)},
+        "motion": finite(getattr(data, "motion", None)),
         "hud": [s for s in data.hud if isinstance(s, str)],
         "targets": [_target_entry(target, data.main is not None
                                   and _same_target(target, data.main))
