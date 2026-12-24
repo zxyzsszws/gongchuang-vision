@@ -8,6 +8,7 @@ only runtime output channel for debugging is the configured web debug stream
 import logging
 import sys
 import time
+import traceback
 
 from .config import Config
 from .core.fsm import MatchFSM
@@ -143,6 +144,16 @@ def main():
         state = app.fsm.state if app.fsm is not None else "-"
         log_event(logger, "FATAL", error=str(exc),
                   error_type=type(exc).__name__, fsm_state=state)
+        exit_code = 1
+    except Exception as exc:
+        state = app.fsm.state if app.fsm is not None else "-"
+        trace = traceback.format_exc()
+        print("[错误] 运行异常：%s: %s" % (type(exc).__name__, exc),
+              file=sys.stderr)
+        print(trace, file=sys.stderr)
+        log_event(logger, "FATAL", error=str(exc),
+                  error_type=type(exc).__name__, fsm_state=state,
+                  traceback=trace)
         exit_code = 1
     finally:
         app.close()

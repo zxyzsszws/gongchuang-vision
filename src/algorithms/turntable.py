@@ -212,6 +212,11 @@ class TurntableJudge:
     def seen_motion(self):
         return self._seen_motion
 
+    @property
+    def state(self):
+        """Current gate state: ``still`` (waiting for motion) or ``move``."""
+        return "move" if self._moving else "still"
+
     def feed(self, frame: TurntableFrame, target) -> Verdict:
         """喂一帧，返回 ``Verdict``；``target`` 是当前要查找的颜色号。"""
         t = float(frame.t)
@@ -280,7 +285,7 @@ class TurntableJudge:
                    else max(0.0, float(frame.t) - self._still_since))
         move_s = (0.0 if self._move_since is None
                   else max(0.0, float(frame.t) - self._move_since))
-        state = "move" if self._moving else "still"
+        state = self.state
         regions_txt = " ".join(
             "R%d:color=%d frac=%.3f runner_up=%d/%.3f inside=%.3f"
             % (r.index, r.color, r.fraction, r.runner_up,

@@ -107,7 +107,7 @@ python -m src.main
 
 ## 日志、工具与结构
 
-运行时日志在 `logs/run_*.jsonl`，终端只显示关键中文摘要。复盘：
+运行时日志在 `logs/run_*.jsonl`，终端只显示关键中文摘要；任务失败或超时时会带上原因和排查数据（扫码检出情况、三区读数和 motion/门限、任务3 检出圆半径与期望范围等），完整逐帧细节仍在 JSONL 里。复盘：
 
 ```bash
 python tools/replay_log.py logs/run_xxx.jsonl

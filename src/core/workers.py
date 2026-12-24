@@ -30,6 +30,18 @@ def _tag_task(solved, task):
         pass
 
 
+def _readings_payload(readings):
+    """Compact serialisable form of region readings for failure logs."""
+    return [{
+        "index": r.index, "color": r.color,
+        "fraction": r.fraction,
+        "runner_up": r.runner_up,
+        "runner_up_fraction": r.runner_up_fraction,
+        "inside_ratio": r.inside_ratio,
+        "blob_center": r.blob_center,
+    } for r in readings]
+
+
 class Outcome:
     """Final result of a task job."""
 
@@ -132,7 +144,8 @@ class ScanJob(Job):
 
 class TurntableJob(Job):
     __slots__ = ("_config", "_perceive", "_logger", "_publish", "_judge",
-                 "_target", "last_frame_desc", "last_motion")
+                 "_target", "last_frame_desc", "last_motion", "last_state",
+                 "last_colors")
 
     def __init__(self, msg, started, timeout_s, config, perceive, logger,
                  judge, target, publish=None):
@@ -145,6 +158,8 @@ class TurntableJob(Job):
         self._target = int(target)
         self.last_frame_desc = None
         self.last_motion = None
+        self.last_state = None
+        self.last_colors = None
         judge.reset()
 
     def _thresholds(self):
@@ -179,6 +194,8 @@ class TurntableJob(Job):
             desc = self._judge.describe_frame(frame, verdict)
             self.last_frame_desc = desc
             self.last_motion = motion
+            self.last_state = getattr(self._judge, "state", None)
+            self.last_colors = tuple(int(r.color) for r in readings)
             elapsed = now - self.started
             if (verdict.state != "wait" or self.last_log is None
                     or now - self.last_log >= 0.25):
@@ -186,14 +203,7 @@ class TurntableJob(Job):
                 log_event(self._logger, "TURNTABLE_FRAME", target=self._target,
                           frame=desc, motion=motion,
                           threshold=self._thresholds(),
-                          readings=[{
-                              "index": r.index, "color": r.color,
-                              "fraction": r.fraction,
-                              "runner_up": r.runner_up,
-                              "runner_up_fraction": r.runner_up_fraction,
-                              "inside_ratio": r.inside_ratio,
-                              "blob_center": r.blob_center,
-                          } for r in readings],
+                          readings=_readings_payload(readings),
                           verdict=verdict.state,
                           elapsed_s=round(elapsed, 3),
                           timeout_s=self.timeout_s)
@@ -209,8 +219,8 @@ class TurntableJob(Job):
             if verdict.state == INCOMPLETE:
                 log_event(self._logger, "TURNTABLE_INCOMPLETE",
                           target=self._target, matches=verdict.matches,
-                          colors=verdict.colors, frame=desc,
-                          threshold=self._thresholds(),
+                          colors=verdict.colors, readings=_readings_payload(readings),
+                          frame=desc, threshold=self._thresholds(),
                           elapsed_s=round(elapsed, 3),
                           timeout_s=self.timeout_s)
                 return Outcome(ST_NOT_READY, b"",
@@ -224,6 +234,8 @@ class TurntableJob(Job):
                       timeout_s=self.timeout_s,
                       seen_motion=self._judge.seen_motion,
                       last_motion=self.last_motion,
+                      last_state=self.last_state,
+                      last_colors=self.last_colors,
                       last_frame=self.last_frame_desc,
                       threshold=self._thresholds())
             return Outcome(ST_NOT_READY, b"",
@@ -295,6 +307,17 @@ class PoseTask:
         if solved is not None and self._publish is not None:
             self._publish(solved, now, pose=pose)
         inputs["focal_px"] = float(focal_px)
+        target_rows = []
+        for target, kept, why in pose.judged:
+            center = getattr(target, "center", (0.0, 0.0))
+            target_rows.append({
+                "center": [round(float(center[0]), 1),
+                           round(float(center[1]), 1)],
+                "r_px": round(float(target.radius_px), 1),
+                "rings": int(getattr(target, "ring_count", 0) or 0),
+                "kept": bool(kept),
+                "why": why,
+            })
         actual = {
             "status": pose.status,
             "why": pose.detail.get("why", ""),
@@ -304,15 +327,21 @@ class PoseTask:
             "mm_per_px": round(pose.mm_per_px, 4),
             "grade": pose.grade,
             "rpx_pred": pose.detail.get("rpx_pred"),
+            "rpx_lo": pose.detail.get("rpx_lo"),
+            "rpx_hi": pose.detail.get("rpx_hi"),
             "rpx_mean": pose.detail.get("rpx_mean"),
             "scale_err": pose.detail.get("scale_err"),
             "spacing_px": pose.detail.get("spacing_px"),
             "collinear_off_px": pose.detail.get("collinear_off_px"),
             "targets": len(targets),
+            "candidates": pose.detail.get("candidates"),
+            "rejected": pose.detail.get("rejected"),
+            "targets_detail": target_rows,
         }
         if pose.ok:
             log_event(self._logger, "POSE_OK", **inputs,
                       actual=actual, threshold=thresholds)
+
             event = ("POSE", round(pose.x_mm, 2), round(pose.y_mm, 2),
                      round(pose.yaw_deg, 3), pose.grade,
                      round(pose.mm_per_px, 4), msg.seq, now)
