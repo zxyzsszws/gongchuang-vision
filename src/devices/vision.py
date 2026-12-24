@@ -60,6 +60,11 @@ class VisionPerceive:
         self._hsv_table = config.color.hsv_table
         self._regions = region_specs(config.turntable.regions)
         self._motion_roi = config.turntable.motion_roi
+        tt = config.turntable
+        self._min_fraction = float(tt.min_fraction)
+        self._max_runner_up = float(tt.max_runner_up)
+        self._min_inside_ratio = float(tt.min_inside_ratio)
+        self._presence = str(tt.presence or "fraction")
 
         self._frame = None
         self._frame_new = False
@@ -236,6 +241,22 @@ class VisionPerceive:
         by_index = {r.index: int(r.color) for r in readings if r.color > 0}
         return tuple(by_index.get(region.index, 0) for region in self._regions)
 
+    def _region_color_ok(self, reading):
+        """主色是否同时满足 ``turntable`` 的到位判据（占比 / 第二名 / 完整度）。
+
+        不满足判据的杂色（例如只占 0.138 的边缘红色块）不能进入 motion 掩膜，
+        否则转盘停稳时颜色的轻微抖动也会被算成运动，拖慢或漏判停稳。
+        """
+        if reading is None or reading.color <= 0:
+            return False
+        presence = self._presence
+        if presence == "containment":
+            return float(reading.inside_ratio) >= self._min_inside_ratio
+        if presence == "centroid":
+            return True
+        return (float(reading.fraction) >= self._min_fraction
+                and float(reading.runner_up_fraction) <= self._max_runner_up)
+
     def _region_color_mask(self, img, readings):
         """三个区域里各自主色块置为当前色号、其他位置置 0；一个主色块都看不到时返回 None。"""
         h, w = img.shape[:2]
@@ -243,7 +264,7 @@ class VisionPerceive:
         by_index = {r.index: r for r in readings}
         for region in self._regions:
             reading = by_index.get(region.index)
-            if reading is None or reading.color <= 0:
+            if reading is None or not self._region_color_ok(reading):
                 continue
             entry = self._hsv_table.get(reading.color)
             if not entry:
