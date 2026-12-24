@@ -90,7 +90,7 @@ python -m src.main
 | `camera` | 主摄/扫码相机索引、二维码模型目录、采集宽高 |
 | `serial` | 串口端口与波特率 |
 | `timing` | 轮询间隔、扫码/转盘超时、连续非法请求上限 |
-| `target` | 同心圆靶检测参数（`search_radius`、`min_rings`、`roi` 取框、阈值、短弧、投票、精修等） |
+| `target` | 同心圆靶检测参数（`search_radius`、`min_rings`、`roi` 取框支持 `[x,y,w,h]` 像素或 `{rect,relative,min_px}`、阈值、短弧、投票、精修等） |
 | `circle` | 三圆位姿：半径、间距、`focal_px`、容差、`diff_x/y/z` |
 | `turntable` | 三区域坐标、`presence` 判据、`motion_on/off`、`hold_s`、`move_hold_s`、`motion_roi` |
 | `color` | `hsv_table`：1 红 2 黄 3 蓝 4 绿 5 黑 6 浅蓝，支持多段区间 |

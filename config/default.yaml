@@ -21,7 +21,7 @@ timing:
 target:
   search_radius: [10, 120]
   min_rings: 3
-  roi: null
+  roi: [200, 200, 400, 400]
   gaussian_ksize: 5
   gaussian_sigma: 0.0
   open_ksize: 3

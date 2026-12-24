@@ -53,16 +53,32 @@ class CropROI(AlgorithmStep):
         ctx.img = ctx.src[y0:y1, x0:x1].copy()
 
 
+def roi_options(roi_cfg):
+    """Normalise ``target.roi`` to ``(enable, rect, relative, min_px)``.
+
+    Accepted forms:
+    - ``null`` / empty: disabled (full frame).
+    - ``[x, y, w, h]``: absolute pixel rectangle.
+    - ``{rect: [x, y, w, h], relative: bool, min_px: int}``: detailed form.
+    """
+    if not roi_cfg:
+        return False, None, True, DEFAULT_ROI_MIN_PX
+    if isinstance(roi_cfg, dict):
+        return (True, roi_cfg.get("rect"), roi_cfg.get("relative", True),
+                roi_cfg.get("min_px", DEFAULT_ROI_MIN_PX))
+    if isinstance(roi_cfg, (list, tuple)):
+        return True, roi_cfg, False, DEFAULT_ROI_MIN_PX
+    raise ValueError(
+        "target.roi must be null, [x, y, w, h] or a {rect: ..., relative: ...} mapping")
+
+
 def resolve_roi_rect(roi_cfg, width, height):
     """Effective ``(x0, y0, x1, y1)`` for ``target.roi``; full frame if disabled."""
     w, h = int(width), int(height)
-    if not roi_cfg or not isinstance(roi_cfg, dict):
-        return (0, 0, w, h)
-    crop = CropROI(bool(roi_cfg), roi_cfg.get("rect"),
-                   roi_cfg.get("relative", True),
-                   roi_cfg.get("min_px", DEFAULT_ROI_MIN_PX))
-    rect, _fallback = crop.resolve(w, h)
-    return rect
+    enable, rect, relative, min_px = roi_options(roi_cfg)
+    crop = CropROI(enable, rect, relative, min_px)
+    resolved, _fallback = crop.resolve(w, h)
+    return resolved
 
 
 class GaussianBlur(AlgorithmStep):

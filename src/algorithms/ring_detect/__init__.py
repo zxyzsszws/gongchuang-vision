@@ -14,13 +14,13 @@ from .context import (DEFAULT_ARC_MAX_AREA, DEFAULT_ARC_MAX_LEN,
                       DEFAULT_PROFILE_ANGLE, DEFAULT_PROFILE_BANDS,
                       DEFAULT_PROFILE_MARGIN, DEFAULT_REFINE_ROUNDS,
                       DEFAULT_REFINE_STEP, DEFAULT_REFINE_TOP_K,
-                      DEFAULT_RING_MERGE_PX, DEFAULT_ROI_MIN_PX,
+                      DEFAULT_RING_MERGE_PX,
                       DEFAULT_SEARCH_RADIUS, DEFAULT_SEED_SEP_PX,
                       DEFAULT_SEED_TOP, DEFAULT_THRESHOLD_BLOCK,
                       DEFAULT_THRESHOLD_C, DEFAULT_VOTE_BLUR,
                       Context, ProfileSampler, TargetObs)
 from .preprocess import (AdaptiveThreshold, CropROI, GaussianBlur, MorphOpen,
-                         resolve_roi_rect)
+                         resolve_roi_rect, roi_options)
 from .centers import (DetectRings, ExtractShortArcs, RefineCenters,
                       SampleProfiles, SelectPeaks, VoteCenters)
 from .rings import BuildTargets, MapResultsToFullImage, pick_main
@@ -28,7 +28,7 @@ from .rings import BuildTargets, MapResultsToFullImage, pick_main
 __all__ = [
     "AlgorithmStep", "Pipeline", "Context", "TargetObs", "ProfileSampler",
     "CropROI", "GaussianBlur", "AdaptiveThreshold", "MorphOpen",
-    "resolve_roi_rect",
+    "resolve_roi_rect", "roi_options",
     "ExtractShortArcs", "VoteCenters", "SelectPeaks", "RefineCenters",
     "SampleProfiles", "DetectRings", "BuildTargets",
     "MapResultsToFullImage", "pick_main", "build_pipeline", "detect_targets",
@@ -42,13 +42,11 @@ def build_pipeline(cfg=None, search_radius=None) -> Pipeline:
     if not search:
         raise ValueError("build_pipeline needs search_radius")
 
-    roi = cfg.get("roi") or {}
     sampler = ProfileSampler(search,
                              cfg.get("profile_angle", DEFAULT_PROFILE_ANGLE),
                              cfg.get("profile_bands", DEFAULT_PROFILE_BANDS))
     return (
-        CropROI(bool(roi), roi.get("rect"), roi.get("relative", True),
-                roi.get("min_px", DEFAULT_ROI_MIN_PX))
+        CropROI(*roi_options(cfg.get("roi")))
         | GaussianBlur(cfg.get("gaussian_ksize", DEFAULT_GAUSSIAN_KSIZE),
                        cfg.get("gaussian_sigma", DEFAULT_GAUSSIAN_SIGMA))
         | AdaptiveThreshold(cfg.get("threshold_block", DEFAULT_THRESHOLD_BLOCK),
