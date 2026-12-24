@@ -13,6 +13,7 @@ class USBCamera:
         if not self._cap.isOpened():
             self._cap.release()
             raise CameraError(f"camera {index} could not be opened")
+        self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
 
