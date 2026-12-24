@@ -67,8 +67,6 @@ class VisionPerceive:
         self._last_motion = 0.0
         self._motion_missing = False
         self._motion_prev_colors = None
-        self._motion_region_shape = None
-        self._motion_region_areas = ()
 
         # Display/context state (never part of task decisions).
         self.last_qr_text = None
@@ -193,8 +191,9 @@ class VisionPerceive:
         small 是缩小后的色号图：每个区域圆内当前主色块（主导色像素）置为该
         色号（1~6），其他位置为 0。motion = small 与 prev_small 色号或有无
         不同的像素数 /（当前或上一帧存在物料的各区域面积之和）* 100，等半径
-        时就是「存在物料的区域个数 × 单个区域面积」，范围 0~100。分母按占用
-        区域归一化，避免空区域把变化百分比冲淡；
+        时就是「存在物料的区域个数 × 单个区域面积」，范围 0~100。单个区域面积
+        直接用配置半径按 small 图比例换算：π·(radius·scale_x)·(radius·scale_y)，
+        不再逐像素统计；分母按占用区域归一化，避免空区域把变化百分比冲淡；
         像素置色号而不只是 1，所以物料更换、主导色变化时即使占满同一个圆也会
         被算作变化。
         三个区域都认不出主色时没有可比较的色块，保留上一帧 motion 与
@@ -226,7 +225,7 @@ class VisionPerceive:
         if self._motion_missing and colors != self._motion_prev_colors:
             changed = area
         self._motion_missing = False
-        diff = (changed * 100.0 / area) if area > 0 else 0.0
+        diff = min(100.0, changed * 100.0 / area) if area > 0 else 0.0
         self._prev_small = small
         self._motion_prev_colors = colors
         self._last_motion = diff
@@ -293,23 +292,16 @@ class VisionPerceive:
             mask[:, x2:] = 0
 
     def _region_areas(self, shape):
-        """每个区域圆在 small 图上的像素数（预计算并缓存，按配置顺序）。"""
-        if self._motion_region_shape != shape or not self._motion_region_areas:
-            areas = []
-            for region in self._regions:
-                full = np.zeros(shape, np.uint8)
-                cx, cy = region.center
-                rad = max(1, int(round(region.radius)))
-                cv2.circle(full, (int(round(cx)), int(round(cy))), rad, 1, -1)
-                if self._motion_roi:
-                    self._clip_roi(full)
-                small = cv2.resize(full, MOTION_SMALL_SIZE,
-                                   interpolation=cv2.INTER_NEAREST)
-                areas.append(int(cv2.countNonZero(small)))
-            self._motion_region_shape = shape
-            self._motion_region_areas = tuple(areas)
-        return self._motion_region_areas
+        """每个区域在 small 图上的面积：π·(radius·scale_x)·(radius·scale_y)。"""
+        h, w = shape[:2]
+        if w <= 0 or h <= 0:
+            return tuple(0.0 for _ in self._regions)
+        sx = MOTION_SMALL_SIZE[0] / float(w)
+        sy = MOTION_SMALL_SIZE[1] / float(h)
+        return tuple(
+            math.pi * (float(region.radius) * sx) * (float(region.radius) * sy)
+            for region in self._regions)
 
     def _region_area(self, shape):
-        """三个区域圆在 small 图上的总像素数（预计算并缓存）。"""
+        """三个区域在 small 图上的总面积。"""
         return sum(self._region_areas(shape))
