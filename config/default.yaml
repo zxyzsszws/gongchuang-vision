@@ -12,7 +12,7 @@ serial:
 
 # 时序阈值
 timing:
-  frame_interval_ms: 20
+  frame_interval_ms: 5
   scan_timeout_s: 3
   turntable_timeout_s: 12
   max_bad_requests: 5

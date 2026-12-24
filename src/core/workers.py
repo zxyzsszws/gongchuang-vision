@@ -271,7 +271,9 @@ class PoseTask:
             return (_no_pose("配置里没有 focal_px，认不出那三个圆"),
                     ("POSE_NO_FOCAL", msg.seq, now))
 
-        solver = getattr(self._perceive, "main_solve", None)
+        solver = getattr(self._perceive, "pose_solve", None)
+        if solver is None:
+            solver = getattr(self._perceive, "main_solve", None)
         solved = None
         if solver is not None:
             solved = solver()

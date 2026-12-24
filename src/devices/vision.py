@@ -7,13 +7,14 @@ publishes anything by itself:
 |------|---------------------|----------------------|
 | 1    | QR code             | ``qr_solve()``       |
 | 2    | turntable 3 regions | ``turntable_solve()``|
-| 3    | three-circle pose   | ``main_solve()``     |
+| 3    | three-circle pose   | ``pose_solve()``     |
 
 Each call reads one frame and solves only the measurements needed for that
 request exactly once. Task 2 skips concentric-ring target detection (``targets``
-is empty); task 3 still runs it. The returned ``SolvedFrame`` is shared by the
-task decision and the debug stream, so the same image is never decoded or
-measured a second time.
+is empty); task 3 skips turntable region measurement and motion (``regions`` and
+``readings`` are empty, ``motion`` is None). The returned ``SolvedFrame`` is
+shared by the task decision and the debug stream, so the same image is never
+decoded or measured a second time.
 """
 from dataclasses import dataclass
 import math
@@ -141,8 +142,21 @@ class VisionPerceive:
         )
 
     def main_solve(self):
-        """Read one main-camera frame for task 3: targets + regions + motion."""
-        return self._solve_main(with_targets=True)
+        """Combined main-camera solve kept for compatibility/debug only.
+
+        Task 3 requests use ``pose_solve()`` and task 2 requests use
+        ``turntable_solve()``; neither goes through this combined path.
+        """
+        return self._solve_main(with_targets=True, with_regions=True)
+
+    def pose_solve(self):
+        """Read one main-camera frame for task 3: concentric-ring targets only.
+
+        Task 3 only needs ``targets`` and ``frame_size``; skip task 2's region
+        color measurement and motion (``regions`` / ``readings`` stay empty and
+        ``motion`` is None).
+        """
+        return self._solve_main(with_targets=True, with_regions=False)
 
     def turntable_solve(self):
         """Read one main-camera frame for task 2: regions + motion only.
@@ -150,20 +164,26 @@ class VisionPerceive:
         Task 2 does not need concentric-ring targets, so skip the expensive
         ``detect_targets`` pass; ``targets`` in the returned frame stays empty.
         """
-        return self._solve_main(with_targets=False)
+        return self._solve_main(with_targets=False, with_regions=True)
 
-    def _solve_main(self, with_targets):
-        """Read one main-camera frame and solve the measurements once."""
+    def _solve_main(self, with_targets, with_regions):
+        """Read one main-camera frame and solve only the requested measurements."""
         img = self._read()
         targets = (tuple(detect_targets(img, self._target_cfg))
                    if with_targets else ())
-        readings = measure_regions(img, self._regions, self._hsv_table)
-        motion = self._motion(img, readings)
+        if with_regions:
+            readings = measure_regions(img, self._regions, self._hsv_table)
+            motion = self._motion(img, readings)
+            regions = tuple(self._regions)
+        else:
+            readings = ()
+            motion = None
+            regions = ()
         h, w = img.shape[:2]
         return SolvedFrame(
             source="main", frame=img, frame_size=(int(w), int(h)),
             targets=targets, readings=readings, motion=motion,
-            regions=tuple(self._regions), focal_px=self.focal_px,
+            regions=regions, focal_px=self.focal_px,
             qr_text=self.last_qr_text, qr_boxes=self.last_qr_boxes,
         )
 

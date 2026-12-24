@@ -130,7 +130,7 @@ WebSocket 上有两种帧：
 | `targets[].rings` | int | 认出的圈数 |
 | `targets[].main` | bool | 是否离画面中心最近的那一个 |
 | `blobs` | [对象] | 保留字段：当前运行时不再检测整幅画面色块，恒为空数组 |
-| `regions` | [对象] | 这一帧量到的转盘三个区域，按区域号排；`source` 为 `"qr"` 时为空数组 |
+| `regions` | [对象] | 这一帧量到的转盘三个区域，按区域号排；只有任务 2 的主摄帧会量三区域，任务 3 帧与 `source` 为 `"qr"` 的帧为空数组 |
 | `regions[].index` | int | 区域号，1、2、3 |
 | `regions[].center` / `radius` | | 区域的圆心与半径 |
 | `regions[].color` | int | 圆内占比最大的色号；`0` 表示没认出颜色 |
