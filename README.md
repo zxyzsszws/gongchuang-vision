@@ -80,6 +80,7 @@ python -m src.main
 - 画面标记由网页按坐标绘制：任务 1 看二维码框，任务 2 看三区域颜色/占比与 motion 折线图，任务 3 看同心圆靶、检测 ROI 橙色虚线框与位姿。任务 2 帧无圆靶，任务 3 帧无三区域读数与 motion。
 - 编码和发送在后台线程；慢浏览器会丢旧帧并被断开，不阻塞主循环。字段与字节布局全部见 `docs/debug-stream.md`，`frontend/` 只依赖该文档。
 - 可配置 `web.port`（`0` 关闭）、`host`、`interval_ms`、`jpeg_quality`、`max_width`，以及 motion 折线图 y 轴上限 `web.motion_y_max`（正数固定该上限；`null` 或非正数时自动缩放）。
+- 每完成一个任务（成功或失败/超时）都会把同一份结果帧连续发送 `timing.result_repeat_count` 次（正整数，缺省 1；每次帧 `seq` 递增，`echo_seq` 与正文相同）；电控重发同一请求时同样重发这么多次。
 
 ## 配置与现场标定
 
@@ -89,7 +90,7 @@ python -m src.main
 |---|---|
 | `camera` | 主摄/扫码相机索引、二维码模型目录、采集宽高与 `fps`（OpenCV 采集帧率） |
 | `serial` | 串口端口与波特率 |
-| `timing` | 轮询间隔、扫码/转盘超时、连续非法请求上限 |
+| `timing` | 轮询间隔、扫码/转盘超时、连续非法请求上限、结果重复发送次数 `result_repeat_count` |
 | `target` | 同心圆靶检测参数（`search_radius`、`min_rings`、`roi` 取框支持 `[x,y,w,h]` 像素或 `{rect,relative,min_px}`、阈值、短弧、投票、精修等） |
 | `circle` | 三圆位姿：半径、间距、`focal_px`、容差、`diff_x/y/z` |
 | `turntable` | 三区域坐标、`presence` 判据、`motion_on/off`、`hold_s`、`move_hold_s`、`motion_roi` |

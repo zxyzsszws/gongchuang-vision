@@ -26,7 +26,7 @@ _RUN_MARKER = "_gongchuang_run_handler"
 _SILENT_EVENTS = frozenset({
     "STARTUP_CONFIG",
     "WEB_STREAM_START", "WEB_STREAM_DISABLED", "WEB_STREAM_FAILED",
-    "REQUEST_RAW", "RESULT_SENT",
+    "REQUEST_RAW",
     "SERIAL_RX", "SERIAL_TX",
     "QR_SCAN_WAIT", "TURNTABLE_FRAME",
     "INTERRUPTED", "FATAL", "FINAL_STATE",
@@ -182,11 +182,20 @@ def _console_body(record):
             detail = "（l=%dmm, h=%dmm）" % (l_mm, h_mm)
         return "收到请求 #%s：%s%s" % (seq, _task_name(task), detail)
 
-    if event == "RESULT_RESEND":
-        return "重发上次结果：%s（原请求 seq=%s，累计重发 %s 次）" % (
+    if event == "RESULT_SENT":
+        return "已回结果：%s（请求 seq=%s，状态 %s，帧 seq=%s）" % (
             _task_name(getattr(record, "task", 0)),
             getattr(record, "echo_seq", "-"),
-            getattr(record, "resends", "-"))
+            STATUS_NAMES.get(getattr(record, "status", None),
+                             getattr(record, "status", "-")),
+            getattr(record, "seq", "-"))
+
+    if event == "RESULT_RESEND":
+        return "重发上次结果：%s（原请求 seq=%s，累计重发 %s 次，帧 seq=%s）" % (
+            _task_name(getattr(record, "task", 0)),
+            getattr(record, "echo_seq", "-"),
+            getattr(record, "resends", "-"),
+            getattr(record, "seq", "-"))
 
     if event == "TRANSITION":
         return "状态切换：%s → %s" % (

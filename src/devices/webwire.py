@@ -185,6 +185,8 @@ def event_entry(entry):
             task, TASK_LABELS.get(task, ""), STATUS_NAMES.get(status, status), echo)
     elif kind == "RESULT_RESEND":
         extra = {"echo_seq": int(entry[1])}
+        if len(entry) >= 4:
+            extra["task"] = int(entry[2])
         text = "同一个请求又来了一次，原样重发上次的结果（echo_seq=%d）" % entry[1]
     elif kind == "DUPLICATE_WHILE_BUSY":
         _k, task, seq = entry[:3]

@@ -30,6 +30,7 @@ class TimingConfig:
     scan_timeout_s: float
     turntable_timeout_s: float
     max_bad_requests: int
+    result_repeat_count: int = 1
 
     @property
     def frame_interval_s(self):
@@ -145,6 +146,7 @@ class Config:
                 scan_timeout_s=float(tim.get("scan_timeout_s", 3)),
                 turntable_timeout_s=float(tim.get("turntable_timeout_s", 12)),
                 max_bad_requests=int(tim.get("max_bad_requests", 5)),
+                result_repeat_count=max(1, int(tim.get("result_repeat_count", 1))),
             ),
             target=dict(raw.get("target") or {}),
             circle=CircleConfig(

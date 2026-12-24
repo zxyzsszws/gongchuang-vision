@@ -75,27 +75,33 @@ class MatchFSM:
         if want is not None:
             body = body[:want - 3].ljust(want - 3, b"\x00")
         data = bytes((echo_seq & 0xFF, task & 0xFF, status & 0xFF)) + body
-        seq = self._next_seq()
-        self.link.send(Frame(seq, CMD_RESULT, data))
+        repeat = self._result_repeat_count()
+        for _ in range(repeat):
+            seq = self._next_seq()
+            self.link.send(Frame(seq, CMD_RESULT, data))
+            self.log_events.append(("RESULT", task, status, echo_seq, now))
+            log_event(self.logger, "RESULT_SENT", task=task, status=status,
+                      seq=seq, echo_seq=echo_seq, result_len=len(data),
+                      body=data.hex(), t=round(float(now), 3))
         if remember:
             self._done_key = (echo_seq, task, bytes(req_payload))
             self._done_data = data
-        self.log_events.append(("RESULT", task, status, echo_seq, now))
-        log_event(self.logger, "RESULT_SENT", task=task, status=status,
-                  seq=seq, echo_seq=echo_seq, result_len=len(data),
-                  body=data.hex(), t=round(float(now), 3))
         return data
 
+    def _result_repeat_count(self):
+        return max(1, int(getattr(self.config.timing, "result_repeat_count", 1)))
+
     def _resend_last(self, now):
-        seq = self._next_seq()
-        self.link.send(Frame(seq, CMD_RESULT, self._done_data))
-        self.resends += 1
-        self.log_events.append(("RESULT_RESEND", self._done_key[0], now))
-        log_event(self.logger, "RESULT_RESEND",
-                  task=self._done_key[1], seq=seq,
-                  echo_seq=self._done_key[0],
-                  result_len=len(self._done_data), resends=self.resends,
-                  body=self._done_data.hex(), t=round(float(now), 3))
+        for _ in range(self._result_repeat_count()):
+            seq = self._next_seq()
+            self.link.send(Frame(seq, CMD_RESULT, self._done_data))
+            self.resends += 1
+            self.log_events.append(("RESULT_RESEND", self._done_key[0], now))
+            log_event(self.logger, "RESULT_RESEND",
+                      task=self._done_key[1], seq=seq,
+                      echo_seq=self._done_key[0],
+                      result_len=len(self._done_data), resends=self.resends,
+                      body=self._done_data.hex(), t=round(float(now), 3))
 
     def _goto(self, state, now):
         old = self.state
