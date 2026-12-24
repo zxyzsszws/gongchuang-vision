@@ -92,6 +92,7 @@ class WebConfig:
     interval_ms: int = 100
     jpeg_quality: int = 80
     max_width: int = 1280
+    motion_y_max: float | None = 30.0
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,8 @@ class Config:
         web = raw.get("web") or {}
         focal_raw = cir.get("focal_px", 380.0)
         focal_px = None if focal_raw is None else float(focal_raw)
+        motion_y_raw = web.get("motion_y_max", 30.0)
+        motion_y_max = None if motion_y_raw is None else float(motion_y_raw)
         return cls(
             camera=CameraConfig(
                 main_index=cam.get("main_index", 0),
@@ -177,6 +180,7 @@ class Config:
                 interval_ms=int(web.get("interval_ms", 100)),
                 jpeg_quality=int(web.get("jpeg_quality", 80)),
                 max_width=int(web.get("max_width", 1280)),
+                motion_y_max=motion_y_max,
             ),
             log_dir=str(raw.get("log_dir", "logs")),
         )

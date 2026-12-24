@@ -1,7 +1,7 @@
 // 页面逻辑：连上视觉、收消息、把画面与各张表更新出来。
-import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224b";
-import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224b";
-import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224b";
+import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224c";
+import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224c";
+import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224c";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");
@@ -161,6 +161,11 @@ function motionThresholds() {
   const t = state.hello?.config?.turntable;
   const read = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return { on: read(t?.motion_on), off: read(t?.motion_off) };
+}
+
+function motionChartYMax() {
+  const v = state.hello?.config?.web?.motion_y_max;
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 }
 
 function handleImage({ seq, blob }) {
@@ -331,7 +336,7 @@ function renderTables(frame) {
   $("motion-on").textContent = `motion_on ${num(th.on, 2)}`;
   $("motion-off").textContent = `motion_off ${num(th.off, 2)}`;
   drawMotionChart($("motion-chart"), samples, {
-    thresholds: th, windowS: MOTION_WINDOW_S,
+    thresholds: th, windowS: MOTION_WINDOW_S, yMax: motionChartYMax(),
   });
 
   const log = $("events");

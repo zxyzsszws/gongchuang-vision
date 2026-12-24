@@ -28,7 +28,7 @@ python -m src.main
 |---|---|
 | `stream.js` | 按文档解消息：连 WebSocket、解图片帧头、事件去重。里面没有任何项目相关的名字 |
 | `overlay.js` | 在原始画面上按坐标画标记：任务 3 的 ROI 框、圆靶、主圆、三个区域、位姿、二维码框 |
-| `motion-chart.js` | 任务 2 的 motion 实时折线图：滚动最近 12 秒，并画 `motion_on` / `motion_off` 门限线 |
+| `motion-chart.js` | 任务 2 的 motion 实时折线图：滚动最近 12 秒，画 `motion_on` / `motion_off` 门限线，y 轴上限取 `hello.config.web.motion_y_max`（正数固定，缺省或非正数自动缩放） |
 | `app.js` | 页面逻辑：连、收、把画面与各张表更新出来 |
 | `index.html` / `style.css` | 页面与样式 |
 

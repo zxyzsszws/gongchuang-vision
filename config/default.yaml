@@ -95,3 +95,4 @@ web:
   interval_ms: 100
   jpeg_quality: 80
   max_width: 1280
+  motion_y_max: 30

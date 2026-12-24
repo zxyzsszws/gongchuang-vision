@@ -53,6 +53,7 @@ export function drawMotionChart(canvas, samples, opts = {}) {
   const thresholds = opts.thresholds || {};
   const on = isNum(thresholds.on) ? thresholds.on : null;
   const off = isNum(thresholds.off) ? thresholds.off : null;
+  const fixedYMax = isNum(opts.yMax) && opts.yMax > 0 ? opts.yMax : null;
 
   const pad = { left: 38, right: 8, top: 9, bottom: 18 };
   const pw = Math.max(1, cssW - pad.left - pad.right);
@@ -78,7 +79,9 @@ export function drawMotionChart(canvas, samples, opts = {}) {
   for (const p of visible) rawMax = Math.max(rawMax, p.motion);
   if (on !== null) rawMax = Math.max(rawMax, on);
   if (off !== null) rawMax = Math.max(rawMax, off);
-  const yMax = niceCeil(Math.max(0.5, rawMax * 1.15));
+  const yMax = fixedYMax !== null
+    ? fixedYMax
+    : niceCeil(Math.max(0.5, rawMax * 1.15));
 
   const X = (t) => pad.left + ((t - xMin) / Math.max(1e-9, xMax - xMin)) * pw;
   const Y = (v) => pad.top + ph - (Math.max(0, Math.min(v, yMax)) / yMax) * ph;

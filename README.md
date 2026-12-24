@@ -79,7 +79,7 @@ python -m src.main
 - 任务 1 推扫码帧（`source="qr"`），任务 2/3 推主摄帧（`source="main"`），任务判定与调试共用同一次解算结果。
 - 画面标记由网页按坐标绘制：任务 1 看二维码框，任务 2 看三区域颜色/占比与 motion 折线图，任务 3 看同心圆靶、检测 ROI 橙色虚线框与位姿。任务 2 帧无圆靶，任务 3 帧无三区域读数与 motion。
 - 编码和发送在后台线程；慢浏览器会丢旧帧并被断开，不阻塞主循环。字段与字节布局全部见 `docs/debug-stream.md`，`frontend/` 只依赖该文档。
-- 可配置 `web.port`（`0` 关闭）、`host`、`interval_ms`、`jpeg_quality`、`max_width`。
+- 可配置 `web.port`（`0` 关闭）、`host`、`interval_ms`、`jpeg_quality`、`max_width`，以及 motion 折线图 y 轴上限 `web.motion_y_max`（正数固定该上限；`null` 或非正数时自动缩放）。
 
 ## 配置与现场标定
 

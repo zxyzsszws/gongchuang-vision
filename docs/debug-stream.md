@@ -74,7 +74,7 @@ WebSocket 上有两种帧：
 | `interval_ms` | int | 来自 `web.interval_ms` 的参考间隔；`frame` 只在请求解算时推送，不按固定间隔刷新。网页用它估算多久没消息算空闲/无数据 |
 | `labels.colors` | 对象 | 键是色号的字符串形式。`hex` 是画这个颜色用的颜色（`#rrggbb`） |
 | `labels.statuses` | 对象 | 结果帧状态码的中文名 |
-| `config` | object | 视觉当前加载的全部参数（只在这里发一次） |
+| `config` | object | 视觉当前加载的全部参数（只在这里发一次）；其中 `config.web.motion_y_max` 是任务 2 motion 折线图的 y 轴上限（正数固定该值，`null` 或非正数自动缩放） |
 
 显示用的中文名（颜色名、状态名）都由视觉给出，网页不自己硬编码一份。
 
