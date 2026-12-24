@@ -125,7 +125,7 @@ WebSocket 上有两种帧：
 | `scale.focal_px` | number 或 null | 来自配置 `circle.focal_px`（焦距换算到像素）；未配置或非正就是 `null` |
 | `motion` | number 或 null | 这一帧三区域主色块色号掩膜的变化百分比（0~100）：三个区域圆内各自主导色块置为色号（1~6）、其他为 0 的缩小图与上一帧色号或有无不同的像素数 ÷ 三个区域圆总像素数 × 100，与任务 2 停止判据同源；只有任务 2 的主摄帧有值，扫码帧、任务 3 帧为 `null`。门限见 `hello.config.turntable.motion_on` / `motion_off` |
 | `hud` | [string] | 面板文字，全是 ASCII，网页左上角浮层原样显示 |
-| `targets` | [对象] | 这一帧检出的同心圆靶，按外圈半径从大到小；`source` 为 `"qr"` 时为空数组 |
+| `targets` | [对象] | 这一帧检出的同心圆靶，按外圈半径从大到小；只有任务 3 的主摄帧会跑圆靶检测，任务 2 帧与 `source` 为 `"qr"` 的帧为空数组 |
 | `targets[].center` | `[x, y]` | 圆心 |
 | `targets[].radius_px` | number | 最外一圈的半径 |
 | `targets[].rings` | int | 认出的圈数 |

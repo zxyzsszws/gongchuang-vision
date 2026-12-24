@@ -160,7 +160,9 @@ class TurntableJob(Job):
         }
 
     def poll(self, now):
-        solver = getattr(self._perceive, "main_solve", None)
+        solver = getattr(self._perceive, "turntable_solve", None)
+        if solver is None:
+            solver = getattr(self._perceive, "main_solve", None)
         got = None
         if solver is not None:
             solved = solver()

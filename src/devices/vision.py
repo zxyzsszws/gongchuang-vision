@@ -3,15 +3,17 @@
 The perception layer only answers on demand; it never reads a camera or
 publishes anything by itself:
 
-| task | request             | entry point    |
-|------|---------------------|----------------|
-| 1    | QR code             | ``qr_solve()`` |
-| 2    | turntable 3 regions | ``main_solve()``|
-| 3    | three-circle pose   | ``main_solve()``|
+| task | request             | entry point          |
+|------|---------------------|----------------------|
+| 1    | QR code             | ``qr_solve()``       |
+| 2    | turntable 3 regions | ``turntable_solve()``|
+| 3    | three-circle pose   | ``main_solve()``     |
 
-Each call reads one frame and solves all measurements needed for that request
-exactly once. The returned ``SolvedFrame`` is shared by the task decision and
-the debug stream, so the same image is never decoded/measured a second time.
+Each call reads one frame and solves only the measurements needed for that
+request exactly once. Task 2 skips concentric-ring target detection (``targets``
+is empty); task 3 still runs it. The returned ``SolvedFrame`` is shared by the
+task decision and the debug stream, so the same image is never decoded or
+measured a second time.
 """
 from dataclasses import dataclass, field
 import math
@@ -150,13 +152,22 @@ class VisionPerceive:
         )
 
     def main_solve(self):
-        """Read one main-camera frame and solve all measurements once.
+        """Read one main-camera frame for task 3: targets + regions + motion."""
+        return self._solve_main(with_targets=True)
 
-        The returned frame, targets and region readings are the exact objects
-        the task decision uses and the debug stream publishes.
+    def turntable_solve(self):
+        """Read one main-camera frame for task 2: regions + motion only.
+
+        Task 2 does not need concentric-ring targets, so skip the expensive
+        ``detect_targets`` pass; ``targets`` in the returned frame stays empty.
         """
+        return self._solve_main(with_targets=False)
+
+    def _solve_main(self, with_targets):
+        """Read one main-camera frame and solve the measurements once."""
         img = self._read()
-        targets = tuple(detect_targets(img, self._target_cfg))
+        targets = (tuple(detect_targets(img, self._target_cfg))
+                   if with_targets else ())
         readings = measure_regions(img, self._regions, self._hsv_table)
         motion = self._motion(img, readings)
         self.last_readings = readings
