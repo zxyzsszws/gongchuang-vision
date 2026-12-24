@@ -1,13 +1,13 @@
 # 单一正常运行模式：相机 + 串口按需应答；调试画面通过 web.port 推送给 frontend/。
 camera:
-  main_index: "meta/circle location1.mp4"              # 主摄 USB 索引
-  qr_index: "meta/qr detect.mp4"                # 扫码相机索引；与 main_index 相同则复用主摄
+  main_index: "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.3:1.0-video-index0"              # 主摄 USB 索引
+  qr_index: "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.1:1.0-video-index0"                # 扫码相机索引；与 main_index 相同则复用主摄
   qr_model_dir: ""                                                                            # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
   width: 1600
   height: 1300
 
 serial:
-  port: "COM5"
+  port: "/dev/uav_acm"
   baudrate: 115200
 
 # 时序阈值
@@ -21,7 +21,7 @@ timing:
 target:
   search_radius: [10, 120]
   min_rings: 3
-  roi: [200, 200, 400, 400]
+  roi: [210, 300, 1200, 450]
   gaussian_ksize: 5
   gaussian_sigma: 0.0
   open_ksize: 3
