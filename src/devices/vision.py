@@ -28,7 +28,7 @@ from .camera import CameraError
 # Overlay-only displacement threshold (pixels) for "still" display.
 OVERLAY_STILL_PX = 1.0
 
-# 任务 2 的 motion 用一张缩小后的三区域主色块二值图来算。
+# 任务 2 的 motion 用一张缩小后的三区域主色块色号图来算。
 MOTION_SMALL_SIZE = (400, 325)
 
 
@@ -68,6 +68,8 @@ class VisionPerceive:
         self._frame_new = False
         self._prev_small = None
         self._last_motion = 0.0
+        self._motion_missing = False
+        self._motion_prev_colors = None
         self._motion_region_shape = None
         self._motion_region_area = 0
 
@@ -170,33 +172,50 @@ class VisionPerceive:
         )
 
     def _motion(self, img, readings):
-        """三区域主色块二值图相对上一帧的变化百分比（0~100）。
+        """三区域主色块色号掩膜相对上一帧的变化百分比（0~100）。
 
-        small 是缩小后的二值图：每个区域圆内当前主色块（主导色像素）置 1，
-        其他位置全为 0。motion = small 与 prev_small 不同的像素数 /
-        三个区域圆的总像素数 * 100，范围 0~100，与原来的 motion_on=2.0 /
-        motion_off=1.0 门限量级一致。三个区域都认不出主色时没有可比较的色块，
-        保留上一帧 motion，避免把「没看到色块」误判成「停住」。
+        small 是缩小后的色号图：每个区域圆内当前主色块（主导色像素）置为该
+        色号（1~6），其他位置为 0。motion = small 与 prev_small 色号或有无
+        不同的像素数 / 三个区域圆的总像素数 * 100，范围 0~100，与原来的
+        motion_on=2.0 / motion_off=1.0 门限量级一致。像素置色号而不只是 1，
+        所以物料更换、主导色变化时即使占满同一个圆也会被算作变化。
+        三个区域都认不出主色时没有可比较的色块，保留上一帧 motion 与
+        prev_small，避免把「没看到色块」误判成「停住」；重新看到主色块时，
+        若色号已与冻结前不同，则不能只按旧掩膜形状相减（旧掩膜可能只剩
+        很小的边缘），按整区变化计，避免新物料刚进入时 motion 突然掉下去。
         """
         if not self._frame_new:
             return self._last_motion
         mask = self._region_color_mask(img, readings)
         if mask is None:
+            self._motion_missing = True
             return self._last_motion
         small = cv2.resize(mask, MOTION_SMALL_SIZE, interpolation=cv2.INTER_NEAREST)
+        colors = self._region_colors(readings)
         if self._prev_small is None or self._prev_small.shape != small.shape:
             self._prev_small = small
+            self._motion_prev_colors = colors
+            self._motion_missing = False
             self._last_motion = 0.0
             return 0.0
         changed = int(cv2.countNonZero(cv2.absdiff(small, self._prev_small)))
         area = self._region_area(img.shape[:2])
+        if self._motion_missing and colors != self._motion_prev_colors:
+            changed = area
+        self._motion_missing = False
         diff = (changed * 100.0 / area) if area > 0 else 0.0
         self._prev_small = small
+        self._motion_prev_colors = colors
         self._last_motion = diff
         return diff
 
+    def _region_colors(self, readings):
+        """按区域顺序给出这一帧认出的色号（认不出记 0），用来判断重新识别时是否换了颜色。"""
+        by_index = {r.index: int(r.color) for r in readings if r.color > 0}
+        return tuple(by_index.get(region.index, 0) for region in self._regions)
+
     def _region_color_mask(self, img, readings):
-        """三个区域里各自主色块置 1、其他位置置 0；一个主色块都看不到时返回 None。"""
+        """三个区域里各自主色块置为当前色号、其他位置置 0；一个主色块都看不到时返回 None。"""
         h, w = img.shape[:2]
         mask = np.zeros((h, w), np.uint8)
         by_index = {r.index: r for r in readings}
@@ -224,7 +243,7 @@ class VisionPerceive:
             if cv2.countNonZero(m) == 0:
                 continue
             sub = mask[y0:y1, x0:x1]
-            sub[m > 0] = 1
+            sub[m > 0] = int(reading.color)
         if self._motion_roi:
             self._clip_roi(mask)
         return mask if cv2.countNonZero(mask) > 0 else None
