@@ -5,13 +5,13 @@ process fails fast with a non-zero exit code when either cannot be used. The
 only runtime output channel for debugging is the configured web debug stream
 (``config/default.yaml`` -> ``web``); no local OpenCV windows are opened.
 """
-import json
 import logging
 import sys
 import time
 
 from .config import Config
 from .core.fsm import MatchFSM
+from .core.protocol import TASK_ALIGN, TASK_SCAN, TASK_TURNTABLE
 from .core.telemetry import log_event
 from .devices.camera import CameraError, CameraFactory
 from .devices.link import LinkError, SerialLink
@@ -61,9 +61,6 @@ class Application:
                       jpeg_quality=web.jpeg_quality, max_width=web.max_width)
             return None
         urls = stream.urls()
-        print("[网页调试] 已开启，在浏览器里打开（与视觉在同一局域网的电脑）：")
-        for url in urls:
-            print("    %s" % url)
         log_event(self.logger, "WEB_STREAM_START", host=web.host, port=web.port,
                   urls=urls, interval_ms=web.interval_ms,
                   jpeg_quality=web.jpeg_quality, max_width=web.max_width)
@@ -96,6 +93,26 @@ class Application:
             self.cam = None
 
 
+def _print_startup(cfg, log_path, app):
+    """终端只打印关键硬件/入口摘要；完整配置在 JSONL 的 STARTUP_CONFIG 里。"""
+    cam = cfg.camera
+    qr = cam.qr_index
+    qr_text = "复用主摄" if qr is None or qr == cam.main_index else str(qr)
+    web = cfg.web
+    if app.stream is not None:
+        web_text = "  ".join(app.stream.urls())
+    elif not web.port:
+        web_text = "已关闭（web.port=0）"
+    else:
+        web_text = "启动失败（端口 %s 不可用）" % web.port
+    print("[启动] 视觉应答服务")
+    print("  主摄: %s（%dx%d）" % (cam.main_index, cam.width, cam.height))
+    print("  扫码相机: %s" % qr_text)
+    print("  串口: %s @ %s" % (cfg.serial.port, cfg.serial.baudrate))
+    print("  网页调试: %s" % web_text)
+    print("  日志: %s" % log_path)
+
+
 def main():
     try:
         cfg = Config.load()
@@ -106,8 +123,6 @@ def main():
     log_path = setup_logging(cfg.log_dir)
     logger = logging.getLogger("main")
     effective = cfg.as_dict()
-    print("[启动] 生效配置：")
-    print(json.dumps(effective, ensure_ascii=False, indent=2, sort_keys=True))
     logger.info("STARTUP_CONFIG log_file=%s", log_path,
                 extra={"event": "STARTUP_CONFIG", "config": effective,
                        "log_file": str(log_path)})
@@ -116,6 +131,7 @@ def main():
     exit_code = 0
     try:
         app.start()
+        _print_startup(cfg, log_path, app)
         try:
             app.run()
         except KeyboardInterrupt:
@@ -135,10 +151,10 @@ def main():
         return exit_code or 1
 
     fsm = app.fsm
-    for entry in fsm.log_events:            # state transitions and key events
-        print(entry)
-    print(f"final_state={fsm.state} "
-          f"counts={fsm.counts} bad={fsm.bad_requests} resends={fsm.resends}")
+    counts = fsm.counts
+    print("[结束] 状态=%s | 任务1=%s 任务2=%s 任务3=%s | 非法请求=%s 重发=%s | 日志=%s" % (
+        fsm.state, counts.get(TASK_SCAN, 0), counts.get(TASK_TURNTABLE, 0),
+        counts.get(TASK_ALIGN, 0), fsm.bad_requests, fsm.resends, log_path))
     log_event(logger, "FINAL_STATE", state=fsm.state, fsm_state=fsm.state,
               counts={str(k): v for k, v in fsm.counts.items()},
               bad_requests=fsm.bad_requests, resends=fsm.resends,
