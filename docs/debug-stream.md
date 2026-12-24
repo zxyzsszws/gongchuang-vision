@@ -1,6 +1,7 @@
 ﻿# 网页调试流 vision-debug-stream/v1
 
-视觉进程把运行时的画面与调试信息推到一个端口上，任何按本文件实现的网页都能显示。
+视觉进程把**请求解算帧**的画面与调试信息推到一个端口上，任何按本文件实现的网页都能显示。
+没有收到视觉请求时不读相机、不推送 `frame`；每个 `frame` 都对应一次请求解算所用的那一帧。
 前端（`frontend/`）**只依赖本文件**，不引用项目的任何代码、配置或路径；本文件改了，
 两端一起改。
 
@@ -22,7 +23,7 @@
 
 | 入口 | 用途 |
 |---|---|
-| `ws://host:port/ws` | WebSocket。连上后视觉持续推送，见 §3 |
+| `ws://host:port/ws` | WebSocket。连上后视觉按事件推送，解算请求帧时推送画面，见 §3 |
 | `http://host:port/` | 用浏览器或 `curl` 看一眼这个端口上是不是视觉，见 §6 |
 
 WebSocket 上有两种帧：
@@ -35,9 +36,9 @@ WebSocket 上有两种帧：
 | `type` | 方向 | 何时发 |
 |---|---|---|
 | `hello` | 文本 | 连接建立后的**第一条**消息，只发一次 |
-| `frame` | 文本 | 每次刷新一条：这一帧的全部结构化调试信息 |
-| （二进制） | 二进制 | 每次刷新零条或一条：`frame` 对应的画面 |
-| `events` | 文本 | 有新事件时；刚连上时先补发一段历史 |
+| `frame` | 文本 | 收到视觉请求并解算完该帧时一条：这一帧的全部结构化调试信息；没有请求时不发 |
+| （二进制） | 二进制 | 有 `frame` 时零条或一条：该 `frame` 对应的画面 |
+| `events` | 文本 | 有新事件时；刚连上时先补发一段历史。空闲时没有 `frame` 也照常发 |
 
 **兼容规则**
 
@@ -70,7 +71,7 @@ WebSocket 上有两种帧：
 |---|---|---|
 | `protocol` | string | 固定为 `vision-debug-stream` |
 | `version` | int | 本文件的版本号，现为 `1` |
-| `interval_ms` | int | `frame` 的推送间隔 |
+| `interval_ms` | int | 来自 `web.interval_ms` 的参考间隔；`frame` 只在请求解算时推送，不按固定间隔刷新。网页用它估算多久没消息算空闲/无数据 |
 | `labels.colors` | 对象 | 键是色号的字符串形式。`hex` 是画这个颜色用的颜色（`#rrggbb`） |
 | `labels.statuses` | 对象 | 结果帧状态码的中文名 |
 | `config` | object | 视觉当前加载的全部参数（只在这里发一次） |
@@ -85,11 +86,12 @@ WebSocket 上有两种帧：
   "seq": 12,
   "t": 3.42,
   "fps": 9.8,
+  "source": "main",
   "has_image": true,
   "note": null,
   "frame_size": [1600, 1300],
   "scale": {"mm_per_px": null, "focal_px": 380.0},
-  "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0"],
+  "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0", "1600x1300  fps=9.8  src=main"],
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
   ],
@@ -110,21 +112,22 @@ WebSocket 上有两种帧：
 |---|---|---|
 | `seq` | int | 帧序号，从 1 起递增，到 2³²−1 后回绕。与这一帧图片二进制帧头里的 `seq` 相同 |
 | `t` | int/float | 视觉主循环时钟（秒） |
-| `fps` | number | `frame` 的实际推送速率，不是相机的帧率 |
+| `fps` | number | 最近解算帧的实际推送速率，不是相机的帧率 |
+| `source` | string | 这一帧来自哪台相机：`"main"` 主摄（任务 2/3），`"qr"` 扫码相机（任务 1） |
 | `has_image` | bool | 为 `false` 时这一帧没有图片，网页自己画一张底图 |
-| `note` | string 或 null | `has_image` 为 `false` 的原因，例如 `"no frame from camera"` |
+| `note` | string 或 null | `has_image` 为 `false` 的原因，例如 `"image encoding failed"` |
 | `frame_size` | `[w, h]` 或 null | 画面尺寸（像素）。**所有坐标都在这个尺寸下**；没有画面时为 `null` |
 | `scale` | object | 标定参数，见下两行 |
 | `scale.mm_per_px` | number 或 null | 保留字段：当前运行时不再加载像素→毫米外参，恒为 `null` |
 | `scale.focal_px` | number 或 null | 来自配置 `circle.focal_px`（焦距换算到像素）；未配置或非正就是 `null` |
 | `hud` | [string] | 面板文字，全是 ASCII，网页左上角浮层原样显示 |
-| `targets` | [对象] | 检出的同心圆靶，按外圈半径从大到小 |
+| `targets` | [对象] | 这一帧检出的同心圆靶，按外圈半径从大到小；`source` 为 `"qr"` 时为空数组 |
 | `targets[].center` | `[x, y]` | 圆心 |
 | `targets[].radius_px` | number | 最外一圈的半径 |
 | `targets[].rings` | int | 认出的圈数 |
 | `targets[].main` | bool | 是否离画面中心最近的那一个 |
 | `blobs` | [对象] | 保留字段：当前运行时不再检测整幅画面色块，恒为空数组 |
-| `regions` | [对象] | 转盘三个区域，按区域号排 |
+| `regions` | [对象] | 这一帧量到的转盘三个区域，按区域号排；`source` 为 `"qr"` 时为空数组 |
 | `regions[].index` | int | 区域号，1、2、3 |
 | `regions[].center` / `radius` | | 区域的圆心与半径 |
 | `regions[].color` | int | 圆内占比最大的色号；`0` 表示没认出颜色 |
@@ -136,11 +139,11 @@ WebSocket 上有两种帧：
 | `regions[].move_px` | number 或 null | `shift_px` 的长度 |
 | `regions[].still_s` | number 或 null | 已经静止了多久 |
 | `qr` | object | 二维码，见下三行 |
-| `qr.text` | string 或 null | 主流程**最近一次**解码出的文本，不是这一帧的 |
-| `qr.boxes` | [对象] | 与 `qr.text` 同一次扫码检出到的二维码框，不是当前预览帧的 |
+| `qr.text` | string 或 null | 解码出的文本。`source` 为 `"qr"` 时就是这一帧的解码结果；为 `"main"` 时是最近一次扫码结果 |
+| `qr.boxes` | [对象] | 与 `qr.text` 对应的二维码框；`source` 为 `"qr"` 时坐标相对这一帧画面 |
 | `qr.boxes[].text` | string | 解出的文本；检出了但解不出来时是空串 |
 | `qr.boxes[].points` | `[[x, y], …]` | 四个角点，顺时针或逆时针 |
-| `pose` | 对象或 null | 任务 3 **最近一次**解算的结果，见下；还没解过就是 `null` |
+| `pose` | 对象或 null | 任务 3 **最近一次**解算的结果，见下；当前 `frame` 是任务 3 的那一帧时就是这一帧的结果；还没解过就是 `null` |
 
 `pose` 的字段：
 
@@ -212,7 +215,7 @@ WebSocket 上有两种帧：
 | 6 | 4 | `seq` | 小端 uint32，与这一张图对应的 `frame.seq` 相同 |
 | 10 | … | 图片 | JPEG 字节流 |
 
-多字节整数一律小端。图片是**原始画面**，上面没有任何叠加标记：圆、框、文字都由网页按 `frame` 里的坐标自己画。
+多字节整数一律小端。图片是**这一帧原始画面**（由 `frame.source` 标明主摄还是扫码相机），上面没有任何叠加标记：圆、框、文字都由网页按 `frame` 里的坐标自己画。
 
 ## 6. 状态查询
 
@@ -228,6 +231,7 @@ WebSocket 上有两种帧：
 
 - `hello` 一定最先到。
 - 一条 `frame` 的 JSON 与它的图片按 `seq` 配对。视觉先发 JSON 再发图片，但网页**不能依赖这个先后**，要两种顺序都能处理。
+- 没有视觉请求时既不读相机也不发 `frame`；刚连上或长时间空闲时收不到 `frame` 是正常的，事件仍会单独送达。
 - **画面丢旧帧，事件不丢**。网页收得慢时，视觉只保留还没发出去的最新一条 `frame`；`events` 一定按 `id` 顺序全部送达。积压的事件超过 1000 条的连接会被视觉断开。
 - 重新连上后会收到新的 `hello`，随后是至多 300 条历史事件（`replay` 为 `true`），然后才是新事件。历史与新增之间可能重复，网页按 `id` 去重。
-- 超过 `max(3s, 6 × interval_ms)` 没收到任何消息，可以把连接标成「没有数据」，但不能据此断定视觉已经退出。
+- 超过 `max(3s, 6 × interval_ms)` 没收到任何消息，可以提示「一段时间没有新画面」；空闲时本来就没有请求帧，不能据此断定视觉已经退出。

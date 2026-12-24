@@ -48,19 +48,28 @@ class Job:
 
 
 class ScanJob(Job):
-    __slots__ = ("_perceive", "_logger",
+    __slots__ = ("_perceive", "_logger", "_publish",
                  "attempts", "last_text", "last_found")
 
-    def __init__(self, msg, started, timeout_s, perceive, logger):
+    def __init__(self, msg, started, timeout_s, perceive, logger, publish=None):
         super().__init__(msg, started, timeout_s)
         self._perceive = perceive
         self._logger = logger
+        self._publish = publish
         self.attempts = 0
         self.last_text = None
         self.last_found = 0
 
     def poll(self, now):
-        text = self._perceive.qr()
+        solver = getattr(self._perceive, "qr_solve", None)
+        solved = None
+        if solver is not None:
+            solved = solver()
+            text = solved.qr_text
+        else:
+            text = self._perceive.qr()
+        if solved is not None and self._publish is not None:
+            self._publish(solved, now)
         self.attempts += 1
         self.last_text = text
         self.last_found = int(getattr(self._perceive, "last_qr_found", 0) or 0)
@@ -113,15 +122,16 @@ class ScanJob(Job):
 
 
 class TurntableJob(Job):
-    __slots__ = ("_config", "_perceive", "_logger", "_judge", "_target",
-                 "last_frame_desc", "last_motion")
+    __slots__ = ("_config", "_perceive", "_logger", "_publish", "_judge",
+                 "_target", "last_frame_desc", "last_motion")
 
     def __init__(self, msg, started, timeout_s, config, perceive, logger,
-                 judge, target):
+                 judge, target, publish=None):
         super().__init__(msg, started, timeout_s)
         self._config = config
         self._perceive = perceive
         self._logger = logger
+        self._publish = publish
         self._judge = judge
         self._target = int(target)
         self.last_frame_desc = None
@@ -140,7 +150,15 @@ class TurntableJob(Job):
         }
 
     def poll(self, now):
-        got = self._perceive.turntable()
+        solver = getattr(self._perceive, "main_solve", None)
+        got = None
+        if solver is not None:
+            solved = solver()
+            if self._publish is not None:
+                self._publish(solved, now)
+            got = (solved.readings, solved.motion)
+        else:
+            got = self._perceive.turntable()
         if got is not None:
             readings, motion = got
             frame = TurntableFrame(t=now, readings=readings, motion=motion)
@@ -203,10 +221,11 @@ class TurntableJob(Job):
 class PoseTask:
     """Immediate task-3 solver: three collinear circles -> (x, y, yaw)."""
 
-    def __init__(self, config, perceive, logger):
+    def __init__(self, config, perceive, logger, publish=None):
         self._config = config
         self._perceive = perceive
         self._logger = logger
+        self._publish = publish
 
     def run(self, msg, now):
         l_mm, height_mm = struct.unpack("<HH", msg.payload[:4])
@@ -239,8 +258,15 @@ class PoseTask:
             return (_no_pose("配置里没有 focal_px，认不出那三个圆"),
                     ("POSE_NO_FOCAL", msg.seq, now))
 
-        targets = list(self._perceive.targets() or ())
-        frame_size = self._perceive.frame_size()
+        solver = getattr(self._perceive, "main_solve", None)
+        solved = None
+        if solver is not None:
+            solved = solver()
+            targets = list(solved.targets or ())
+            frame_size = solved.frame_size
+        else:
+            targets = list(self._perceive.targets() or ())
+            frame_size = self._perceive.frame_size()
         pose = solve_circle_pose(
             targets, frame_size,
             r_mm=circle.r_mm, spacing_mm=circle.spacing_mm,
@@ -250,6 +276,8 @@ class PoseTask:
             spacing_tol=circle.spacing_tol,
             collinear_tol_px=circle.collinear_tol_px,
             scale_tol=circle.scale_tol)
+        if solved is not None and self._publish is not None:
+            self._publish(solved, now, pose=pose)
         inputs["focal_px"] = float(focal_px)
         actual = {
             "status": pose.status,

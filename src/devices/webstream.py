@@ -1,8 +1,9 @@
 """Read-only web debug stream for the configured port (see docs/debug-stream.md).
 
-``DebugView`` produces one ``PreviewData`` per refresh and hands it to
-``WebStream.push()``; this module serialises it, queues it without blocking the
-main loop, and serves it to browsers over a minimal standard-library WebSocket.
+``DebugView`` hands over only frames that a vision request just solved via
+``WebStream.push()``; this module serialises them, queues them without blocking
+the main loop, and serves them to browsers over a minimal standard-library
+WebSocket. ``poll_events()`` forwards FSM events even while no frame is solved.
 """
 import json
 import socket
@@ -104,7 +105,7 @@ class WebStream:
         if not self.running or data is None:
             return
         try:
-            self._poll_events(fsm, now)
+            self.poll_events(fsm, now)
             self._seq = self._seq % 4294967295 + 1
             frame = build_frame(data, self._seq, now, fps)
             has_image = frame["has_image"]
@@ -129,7 +130,7 @@ class WebStream:
             if not action(client):
                 client.close()
 
-    def _poll_events(self, fsm, now):
+    def poll_events(self, fsm, now=0.0):
         """Collect new FSM events: number, archive and broadcast them."""
         fresh = []
         log = getattr(fsm, "log_events", None)

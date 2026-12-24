@@ -131,11 +131,15 @@ def build_frame(data, seq, t, fps):
             continue
         boxes.append({"text": text if isinstance(text, str) else "",
                       "points": points})
+    source = getattr(data, "source", "main")
+    if source not in ("main", "qr"):
+        source = "main"
     return {
         "type": "frame",
         "seq": int(seq),
         "t": finite(t),
         "fps": finite(fps),
+        "source": source,
         "has_image": has_image,
         "note": note if not has_image else None,
         "frame_size": [w, h] if (w and h and has_image) else None,

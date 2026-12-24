@@ -38,11 +38,13 @@ class Application:
         self.cam = CameraFactory(self.cfg).create()
         self.link = SerialLink(self.cfg.serial.port, self.cfg.serial.baudrate)
         self.perceive = VisionPerceive(self.cam, self.cfg)
-        self.fsm = MatchFSM(self.cfg, self.link, self.perceive)
         self.stream = self._start_web_stream()
-        self.view = DebugView(self.cfg)
-        if self.stream is not None:
+        self.view = DebugView(self.cfg) if self.stream is not None else None
+        if self.view is not None:
             self.view.attach_sink(self.stream.push)
+        self.fsm = MatchFSM(
+            self.cfg, self.link, self.perceive,
+            publisher=self.view.publish if self.view is not None else None)
 
     def _start_web_stream(self):
         web = self.cfg.web
@@ -73,9 +75,8 @@ class Application:
         while self.fsm.state != "SAFESTOP":
             now = time.monotonic() - t0
             self.fsm.step(now)
-            if self.view is not None and self.view.due(now):
-                if not self.view.update(self.perceive, self.fsm, now):
-                    break
+            if self.stream is not None:
+                self.stream.poll_events(self.fsm, now)
             time.sleep(interval)
 
     def close(self):

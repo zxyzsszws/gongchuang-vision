@@ -145,7 +145,7 @@ function armStale() {
   clearTimeout(state.staleTimer);
   const wait = Math.max(3000, 6 * (state.hello?.interval_ms || 100));
   state.staleTimer = setTimeout(() => {
-    if (state.conn) $("state").textContent += "（已经一段时间没有数据）";
+    if (state.conn) $("state").textContent += "（一段时间没有新画面：空闲时没有视觉请求就不推送）";
   }, wait);
 }
 
@@ -178,10 +178,12 @@ function render() {
 
   if (!state.hello) {
     drawNotice(ctx, rect, state.conn ? "正在等待视觉发送第一帧…" : "在上方填视觉地址并点「连接」");
-  } else if (frame && !frame.has_image) {
+  } else if (!frame) {
+    drawNotice(ctx, rect, "已连接；收到视觉请求并解算该帧后才会推送画面");
+  } else if (!frame.has_image) {
     // 没有画面（相机还没给出帧）：画网格底图，标记照常画
     drawFrame(ctx, $("show-mark").checked ? frame : null, rect, null);
-  } else if (frame) {
+  } else {
     const img = state.imageSeq === frame.seq ? state.image : pendingImages.get(frame.seq);
     if (img) {
       state.image = img;
@@ -189,8 +191,6 @@ function render() {
       pendingImages.clear();
     }
     drawFrame(ctx, $("show-mark").checked ? frame : null, rect, state.image);
-  } else {
-    drawNotice(ctx, rect, "正在等待第一帧…");
   }
   if ($("show-hud").checked && frame) renderHud(frame.hud);
   else $("hud").innerHTML = "";
@@ -208,8 +208,10 @@ function renderHud(lines) {
 }
 
 function renderTables(frame) {
+  const sourceLabel = { main: "主摄", qr: "扫码" };
   $("status").querySelector("tbody").innerHTML = rows(
     ["帧", frame ? `${frame.seq}` : "-"],
+    ["画面来源", frame ? (sourceLabel[frame.source] || frame.source || "-") : "-"],
     ["推送速率", num(frame?.fps, 1, " 帧/秒")],
     ["时钟", num(frame?.t, 2, " 秒")],
     ["画面尺寸", frame?.frame_size ? frame.frame_size.join(" × ") : "-"],
@@ -250,7 +252,7 @@ function renderTables(frame) {
     : pose.ok
       ? `x = ${num(pose.x_mm, 1, " 毫米")}\ny = ${num(pose.y_mm, 1, " 毫米")}\nyaw = ${num(pose.yaw_deg, 1, "°")}\n` +
         `质量 ${pose.grade} / 3　尺度 ${num(pose.mm_per_px, 4)} 毫米/像素\n` +
-        `这是最近一次解算，不代表当前这一帧`
+        `任务 3 最近一次解算结果`
       : `没有解出来：${esc(statusName(pose.status))}`;
 
   const parts = [];
@@ -266,7 +268,10 @@ function renderTables(frame) {
     parts.push(`二维码 ${boxes.length} 个：` + boxes.map((b) =>
       b.text ? esc(b.text) : "（检出了，没解出来）").join("，"));
   }
-  if (frame?.qr?.text) parts.push(`最近一次解码：${esc(frame.qr.text)}`);
+  if (frame?.qr?.text) {
+    const label = frame.source === "qr" ? "本帧解码" : "最近一次解码";
+    parts.push(`${label}：${esc(frame.qr.text)}`);
+  }
   $("targets").innerHTML = parts.join("<br>");
 
   const log = $("events");

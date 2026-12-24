@@ -1,17 +1,19 @@
 """Vision perception: camera frames -> measurements for the three protocol tasks.
 
-The perception layer only answers on demand; it never publishes anything by itself:
+The perception layer only answers on demand; it never reads a camera or
+publishes anything by itself:
 
 | task | request             | entry point    |
 |------|---------------------|----------------|
-| 1    | QR code             | ``qr()``       |
-| 2    | turntable 3 regions | ``turntable()``|
-| 3    | three-circle pose   | ``targets()``  |
+| 1    | QR code             | ``qr_solve()`` |
+| 2    | turntable 3 regions | ``main_solve()``|
+| 3    | three-circle pose   | ``main_solve()``|
 
-``preview()`` hands already computed frames/detections to the debug view. It never
-draws on the source frame; the frontend draws markers on top of a copy, and the
-offline overlay helpers also work on copies.
+Each call reads one frame and solves all measurements needed for that request
+exactly once. The returned ``SolvedFrame`` is shared by the task decision and
+the debug stream, so the same image is never decoded/measured a second time.
 """
+from dataclasses import dataclass, field
 import math
 import time
 
@@ -27,8 +29,27 @@ from .camera import CameraError
 OVERLAY_STILL_PX = 1.0
 
 
+@dataclass
+class SolvedFrame:
+    """One camera frame plus every measurement computed from it."""
+
+    source: str
+    frame: object
+    frame_size: tuple
+    targets: tuple = ()
+    readings: tuple = ()
+    motion: float | None = None
+    regions: tuple = ()
+    focal_px: float | None = None
+    qr_text: str | None = None
+    qr_boxes: tuple = ()
+    region_shift: dict = field(default_factory=dict)
+    region_still_s: dict = field(default_factory=dict)
+    note: str | None = None
+
+
 class VisionPerceive:
-    """Frame access, detection caches and task-facing measurement methods."""
+    """Frame access and task-facing single-pass measurement methods."""
 
     def __init__(self, cam, config):
         self._cam = cam
@@ -41,11 +62,10 @@ class VisionPerceive:
 
         self._frame = None
         self._frame_new = False
-        self._targets_cache = None
         self._prev_small = None
         self._last_motion = 0.0
 
-        # Display-only state (never part of task decisions).
+        # Display/context state (never part of task decisions).
         self.last_readings = ()
         self.last_qr_text = None
         self.last_qr_boxes = ()
@@ -55,7 +75,7 @@ class VisionPerceive:
         self._ov_prev_readings = None
         self._ov_still_since = {}
 
-    # ---------- frames and detections ----------
+    # ---------- frames ----------
 
     def _read(self):
         ok, img = self._cam.read()
@@ -63,7 +83,6 @@ class VisionPerceive:
             raise CameraError("camera returned no frame")
         self._frame_new = img is not self._frame
         self._frame = img
-        self._targets_cache = None
         return self._frame
 
     def _read_qr(self):
@@ -99,19 +118,10 @@ class VisionPerceive:
             return None
         return value
 
-    def frame_size(self):
-        img = self._read()
-        return (int(img.shape[1]), int(img.shape[0]))
+    # ---------- one-frame solves shared by task and debug ----------
 
-    def targets(self):
-        img = self._read()
-        if self._targets_cache is None:
-            self._targets_cache = detect_targets(img, self._target_cfg)
-        return list(self._targets_cache)
-
-    # ---------- FSM task entries ----------
-
-    def qr(self):
+    def qr_solve(self):
+        """Read/decode one QR-camera frame, returning this frame's result."""
         img = self._read_qr()
         text, found = self._qr_detector.decode(img)
         boxes = []
@@ -124,13 +134,34 @@ class VisionPerceive:
         self.last_qr_found = len(found)
         self.last_qr_boxes = tuple(boxes)
         self.last_qr_text = text
-        return text
+        h, w = img.shape[:2]
+        return SolvedFrame(
+            source="qr", frame=img, frame_size=(int(w), int(h)),
+            focal_px=self.focal_px, qr_text=text,
+            qr_boxes=self.last_qr_boxes,
+        )
 
-    def turntable(self):
+    def main_solve(self):
+        """Read one main-camera frame and solve all measurements once.
+
+        The returned frame, targets and region readings are the exact objects
+        the task decision uses and the debug stream publishes.
+        """
         img = self._read()
+        targets = tuple(detect_targets(img, self._target_cfg))
         readings = measure_regions(img, self._regions, self._hsv_table)
+        motion = self._motion(img)
         self.last_readings = readings
-        return readings, self._motion(img)
+        self._track_overlay_motion(readings)
+        h, w = img.shape[:2]
+        return SolvedFrame(
+            source="main", frame=img, frame_size=(int(w), int(h)),
+            targets=targets, readings=readings, motion=motion,
+            regions=tuple(self._regions), focal_px=self.focal_px,
+            qr_text=self.last_qr_text, qr_boxes=self.last_qr_boxes,
+            region_shift=dict(self.overlay_shift),
+            region_still_s=dict(self.overlay_still_s),
+        )
 
     def _motion(self, img):
         if not self._frame_new:
@@ -177,18 +208,3 @@ class VisionPerceive:
                 self._ov_still_since.setdefault(r.index, now)
             still[r.index] = now - self._ov_still_since[r.index]
         self.overlay_shift, self.overlay_still_s = shift, still
-
-    # ---------- debug preview ----------
-
-    def preview(self):
-        """Read one main-camera frame and return ``(frame, targets)``.
-
-        Uses the same cache as the task entries so a frame is detected once.
-        Always reads a fresh frame because the debug view shows "now".
-        """
-        img = self._read()
-        if self._targets_cache is None:
-            self._targets_cache = detect_targets(img, self._target_cfg)
-        self.last_readings = measure_regions(img, self._regions, self._hsv_table)
-        self._track_overlay_motion(self.last_readings)
-        return img, list(self._targets_cache)

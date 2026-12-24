@@ -35,10 +35,11 @@ class _StateLogger(logging.LoggerAdapter):
 class MatchFSM:
     """External contract: ``state`` and ``log_events``."""
 
-    def __init__(self, config, link, perceive, logger=None):
+    def __init__(self, config, link, perceive, logger=None, publisher=None):
         self.config = config
         self.link = link
         self.perceive = perceive
+        self.publisher = publisher
         self.logger = _StateLogger(logger or logging.getLogger("fsm"),
                                    {"fsm": self})
         self.state = "SERVICE"
@@ -201,6 +202,11 @@ class MatchFSM:
 
     # ---------- jobs ----------
 
+    def _publish(self, solved, now, pose=None):
+        """Send the frame just solved by a request to the debug side-channel."""
+        if self.publisher is not None:
+            self.publisher(solved, self, now, pose=pose)
+
     def _job_started(self, msg, now):
         task = msg.task
         if task == TASK_ALIGN:
@@ -240,7 +246,7 @@ class MatchFSM:
     def _start_scan(self, msg, now):
         self._job = ScanJob(
             msg, now, self._timeout_s("scan_timeout_s", 15.0),
-            self.perceive, self.logger)
+            self.perceive, self.logger, publish=self._publish)
         self._job.last_poll = now
         self._poll_job(self._job, now)
 
@@ -263,7 +269,8 @@ class MatchFSM:
             self._judge = self._make_judge()
         self._job = TurntableJob(
             msg, now, self._timeout_s("turntable_timeout_s", 12.0),
-            self.config, self.perceive, self.logger, self._judge, target)
+            self.config, self.perceive, self.logger, self._judge, target,
+            publish=self._publish)
         self._job.last_poll = now
         self._poll_job(self._job, now)
 
@@ -275,8 +282,8 @@ class MatchFSM:
 
     def _do_pose(self, msg, now):
         self.counts[TASK_ALIGN] += 1
-        pose, event = PoseTask(self.config, self.perceive, self.logger).run(
-            msg, now)
+        pose, event = PoseTask(self.config, self.perceive, self.logger,
+                               publish=self._publish).run(msg, now)
         return self._finish_pose(pose, event, msg.seq, now)
 
     def _finish_pose(self, pose, event, echo_seq, now):

@@ -1,12 +1,11 @@
-"""Structured debug preview data and its periodic producer.
+"""Structured debug frame data built from already-solved request frames.
 
-``PreviewData`` is built from the same cached detections used by the task
-entries, so tuning shows exactly what the main process measured. The data is
-delivered to the configured web debug stream; no local window is opened.
+There is no independent preview loop: every ``PreviewData`` comes from the
+exact frame that a vision request just decoded/measured, so the web view shows
+the same image and readings the task used. The data is delivered to the
+configured web debug stream; no local window is opened.
 """
 from dataclasses import dataclass, field
-
-import numpy as np
 
 from ..algorithms.ring_detect import pick_main
 
@@ -29,6 +28,7 @@ class PreviewData:
     region_shift: dict = field(default_factory=dict)
     region_still_s: dict = field(default_factory=dict)
     note: str | None = None
+    source: str = "main"
 
 
 def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
@@ -45,7 +45,7 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     else:
         lines.append("fsm=%s" % getattr(fsm, "state", "-"))
 
-    lines.append("%dx%d  fps=%.1f" % (w, h, fps))
+    lines.append("%dx%d  fps=%.1f  src=%s" % (w, h, fps, data.source))
 
     focal = "-" if data.focal_px is None else "%.1f" % data.focal_px
     lines.append("focal_px=%s" % focal)
@@ -77,41 +77,42 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     return lines
 
 
-def data_from_perceive(perceive, config, fsm=None, fps=0.0):
-    """Build one preview frame from the perception layer."""
-    got = perceive.preview()
-    if got is None:
-        return None
-    canvas, targets = got
+def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
+    """Build one preview frame from a solved request frame (no new I/O)."""
+    canvas = solved.frame
     h, w = canvas.shape[:2]
+    source = getattr(solved, "source", "main")
+    is_main = source == "main"
+    targets = list(solved.targets) if is_main else []
     cx, cy = w / 2.0, h / 2.0
     min_rings = int(config.target.get("min_rings", 3))
-    targets = list(targets)
     main = pick_main(targets, (cx, cy), min_rings=min_rings) if targets else None
     data = PreviewData(
-        canvas=canvas, targets=targets, main=main,
-        regions=tuple(perceive.regions or ()),
-        readings=tuple(perceive.last_readings or ()),
-        focal_px=perceive.focal_px,
-        frame_size=(w, h),
-        qr_text=perceive.last_qr_text,
-        pose=getattr(fsm, "last_pose", None),
-        qr_boxes=tuple(perceive.qr_boxes or ()),
-        region_shift=dict(perceive.overlay_shift or {}),
-        region_still_s=dict(perceive.overlay_still_s or {}),
+        canvas=canvas,
+        source=source,
+        targets=targets,
+        main=main,
+        regions=tuple(solved.regions) if is_main else (),
+        readings=tuple(solved.readings) if is_main else (),
+        focal_px=solved.focal_px,
+        frame_size=(int(w), int(h)),
+        qr_text=solved.qr_text,
+        pose=(pose if pose is not None else
+              (getattr(fsm, "last_pose", None) if is_main else None)),
+        qr_boxes=tuple(solved.qr_boxes or ()),
+        region_shift=dict(solved.region_shift or {}),
+        region_still_s=dict(solved.region_still_s or {}),
+        note=solved.note,
     )
     data.hud = hud_lines(config, data, fsm, fps)
     return data
 
 
 class DebugView:
-    """Periodically produce one ``PreviewData`` and hand it to the web stream."""
+    """Hand one solved request frame to the web stream (never reads a camera)."""
 
-    def __init__(self, config, interval_ms=None):
+    def __init__(self, config):
         self.config = config
-        interval = config.web.interval_ms if interval_ms is None else interval_ms
-        self.interval = max(1.0, float(interval)) / 1000.0
-        self._last = None
         self._prev_t = None
         self._fps = 0.0
         self._sink = None
@@ -119,27 +120,15 @@ class DebugView:
     def attach_sink(self, sink):
         self._sink = sink
 
-    def due(self, now):
-        if self._last is not None and now - self._last < self.interval - 1e-9:
-            return False
-        self._last = now
-        return True
-
-    def update(self, source, fsm=None, now=0.0):
-        if self._sink is None:
-            return True
+    def publish(self, solved, fsm=None, now=0.0, pose=None):
+        if self._sink is None or solved is None:
+            return
         if self._prev_t is not None and now > self._prev_t:
             inst = 1.0 / (now - self._prev_t)
             self._fps = inst if self._fps == 0.0 else 0.7 * self._fps + 0.3 * inst
         self._prev_t = now
-        data = data_from_perceive(source, self.config, fsm, self._fps)
-        if data is None:
-            data = PreviewData(
-                canvas=np.zeros((480, 640, 3), np.uint8),
-                frame_size=(640, 480),
-                note="no frame from camera")
+        data = data_from_solved(self.config, solved, fsm, self._fps, pose=pose)
         self._sink(data, self._fps, fsm, now)
-        return True
 
     def close(self):
         """No local window to close; kept for symmetric shutdown."""
