@@ -33,7 +33,9 @@ http.createServer((req, res) => {
     }
     res.writeHead(200, {
       "Content-Type": TYPES[path.extname(target)] || "application/octet-stream",
-      "Cache-Control": "no-store",
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0",
     });
     res.end(data);
   });

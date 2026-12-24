@@ -1,7 +1,7 @@
 // 页面逻辑：连上视觉、收消息、把画面与各张表更新出来。
-import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js";
-import { drawFrame, drawNotice, fitRect } from "./overlay.js";
-import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js";
+import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224";
+import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224";
+import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");
@@ -290,7 +290,7 @@ function renderTables(frame) {
       `<span class="region-name">${r.index} 号区域</span>${color}</div>` +
       `<div class="region-sub">占比 ${val(r.fraction, 3)} · 第二名 ${runner}</div>` +
       note + `</div>`;
-  }).join("") : `<div class="na">当前没有在量转盘区域</div>`;
+  }).join("") : `<div class="na">${frame?.task === 3 ? "任务 3 不量转盘区域" : "当前没有在量转盘区域"}</div>`;
 
   const pose = frame?.pose;
   $("pose").className = "box" + (pose ? "" : " none");
@@ -306,8 +306,10 @@ function renderTables(frame) {
   if (targets.length) {
     parts.push(`圆靶 ${targets.length} 个：` + targets.map((t) =>
       `${t.main ? "主圆" : "圆靶"} r=${num(t.radius_px, 1)} n=${t.rings ?? "-"}`).join("，"));
-  } else {
+  } else if (frame?.task === 3) {
     parts.push(`<span class="na">没有检出同心圆</span>`);
+  } else {
+    parts.push(`<span class="na">这一帧不做同心圆检测</span>`);
   }
   const boxes = frame?.qr?.boxes || [];
   if (boxes.length) {
