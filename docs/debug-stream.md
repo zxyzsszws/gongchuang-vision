@@ -97,6 +97,7 @@ WebSocket 上有两种帧：
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
   ],
+  "roi": null,
   "regions": [
     {
       "index": 1, "center": [770.0, 644.0], "radius": 85.0,
@@ -129,6 +130,7 @@ WebSocket 上有两种帧：
 | `targets[].radius_px` | number | 最外一圈的半径 |
 | `targets[].rings` | int | 认出的圈数 |
 | `targets[].main` | bool | 是否离画面中心最近的那一个 |
+| `roi` | `[x, y, w, h]` 或 null | 任务 3 同心圆靶检测实际使用的 ROI（画面像素）；只有任务 3 的主摄帧有值，`target.roi` 为空时是整幅画面 `[0, 0, 宽, 高]`；其他帧为 `null` |
 | `blobs` | [对象] | 保留字段：当前运行时不再检测整幅画面色块，恒为空数组 |
 | `regions` | [对象] | 这一帧量到的转盘三个区域，按区域号排；只有任务 2 的主摄帧会量三区域，任务 3 帧与 `source` 为 `"qr"` 的帧为空数组 |
 | `regions[].index` | int | 区域号，1、2、3 |

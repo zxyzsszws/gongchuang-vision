@@ -1,5 +1,5 @@
 // 在原始画面上按 frame 消息里的坐标画标记：
-// 圆靶青色细圈、主圆绿色粗圈、区域按认出的颜色、二维码黄框。
+// 任务 3 的 ROI 橙色虚线框、圆靶青色细圈、主圆绿色粗圈、区域按认出的颜色、二维码黄框。
 
 // 色号 → 画图颜色，与 hello.labels.colors 里的 hex 配色约定一致（视觉端定义是 BGR，
 // 这里是 RGB）。这里另备一份作为 hello 尚未到达时的缺省；「没认出颜色」的区域画灰色，
@@ -8,6 +8,7 @@ const COLOR_RGB = { 1: "#f03c3c", 2: "#fac83c", 3: "#7878fa", 4: "#3cdc3c",
                     5: "#c8c8c8", 6: "#3ce6e6" };
 const CYAN = "#3cc8e6";
 const GREEN = "#3cdc3c";
+const ORANGE = "#ff9f3c";
 const YELLOW = "#ffdc3c";
 const WHITE = "#f5f5f5";
 const DIM = "#505050";
@@ -79,6 +80,23 @@ export function drawFrame(ctx, frame, rect, image) {
   ctx.moveTo(w / 2 - 8, h / 2); ctx.lineTo(w / 2 + 8, h / 2);
   ctx.moveTo(w / 2, h / 2 - 8); ctx.lineTo(w / 2, h / 2 + 8);
   ctx.stroke();
+
+  // 任务 3 的检测 ROI：配置了 target.roi 就画实际裁剪框；没配置时是整幅画面
+  const roi = frame.roi;
+  if (Array.isArray(roi) && roi.length === 4 && roi.every(isNum)
+      && roi[2] > 0 && roi[3] > 0) {
+    const [rx, ry, rw, rh] = roi;
+    ctx.save();
+    ctx.strokeStyle = ORANGE;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 5]);
+    ctx.strokeRect(X(rx), Y(ry), rw * k, rh * k);
+    ctx.restore();
+    const [fw, fh] = frame.frame_size || [];
+    const full = rx <= 0 && ry <= 0 && rw >= fw && rh >= fh;
+    label(full ? "ROI full" : `ROI ${fmt(rx, 0)},${fmt(ry, 0)} ${fmt(rw, 0)}x${fmt(rh, 0)}`,
+          rx + 4, ry + 18, ORANGE);
+  }
 
   // 同心圆靶
   for (const t of frame.targets || []) {

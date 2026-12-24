@@ -7,7 +7,7 @@ configured web debug stream; no local window is opened.
 """
 from dataclasses import dataclass, field
 
-from ..algorithms.ring_detect import pick_main
+from ..algorithms.ring_detect import pick_main, resolve_roi_rect
 
 
 @dataclass
@@ -29,6 +29,7 @@ class PreviewData:
     source: str = "main"
     task: int | None = None
     motion: float | None = None
+    roi: tuple | None = None
 
 
 def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
@@ -69,6 +70,10 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     if data.qr_text:
         lines.append("qr=%s" % data.qr_text)
 
+    if data.roi:
+        rx, ry, rw, rh = data.roi
+        lines.append("roi=(%d,%d) %dx%d" % (rx, ry, rw, rh))
+
     t = config.target
     sr = t.get("search_radius") or ["-", "-"]
     lines.append("target r=[%s,%s] n>=%s dark=%s drop=%s thr_c=%s" % (
@@ -92,6 +97,13 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
     cx, cy = w / 2.0, h / 2.0
     min_rings = int(config.target.get("min_rings", 3))
     main = pick_main(targets, (cx, cy), min_rings=min_rings) if targets else None
+    roi = None
+    if is_main and task == 3:
+        try:
+            x0, y0, x1, y1 = resolve_roi_rect(config.target.get("roi"), w, h)
+            roi = (x0, y0, x1 - x0, y1 - y0)
+        except (SystemExit, TypeError, ValueError):
+            roi = None
     data = PreviewData(
         canvas=canvas,
         source=source,
@@ -108,6 +120,7 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         note=solved.note,
         task=task,
         motion=motion,
+        roi=roi,
     )
     data.hud = hud_lines(config, data, fsm, fps)
     return data

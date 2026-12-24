@@ -18,11 +18,12 @@ class CropROI(AlgorithmStep):
         self.relative = bool(relative)
         self.min_px = int(min_px)
 
-    def _rect(self, ctx):
-        h, w = ctx.full_size
+    def resolve(self, width, height):
+        """Return ``((x0, y0, x1, y1), fallback_reason)`` for an image size."""
+        w, h = int(width), int(height)
         full = (0, 0, w, h)
         if not self.enable or not self.rect:
-            return full
+            return full, None
         if len(self.rect) != 4:
             raise SystemExit("roi.rect must be (x, y, w, h)")
         rx, ry, rw, rh = (float(v) for v in self.rect)
@@ -36,14 +37,32 @@ class CropROI(AlgorithmStep):
         x1 = max(0, min(w, box[2]))
         y1 = max(0, min(h, box[3]))
         if x1 - x0 < self.min_px or y1 - y0 < self.min_px:
+            return full, "too_small"
+        return (x0, y0, x1, y1), None
+
+    def _rect(self, ctx):
+        h, w = ctx.full_size
+        rect, fallback = self.resolve(w, h)
+        if fallback == "too_small":
             print("ROI too small (<%dpx): use full image" % self.min_px)
-            return full
-        return (x0, y0, x1, y1)
+        return rect
 
     def process(self, ctx: Context) -> None:
         x0, y0, x1, y1 = self._rect(ctx)
         ctx.offset = (x0, y0)
         ctx.img = ctx.src[y0:y1, x0:x1].copy()
+
+
+def resolve_roi_rect(roi_cfg, width, height):
+    """Effective ``(x0, y0, x1, y1)`` for ``target.roi``; full frame if disabled."""
+    w, h = int(width), int(height)
+    if not roi_cfg or not isinstance(roi_cfg, dict):
+        return (0, 0, w, h)
+    crop = CropROI(bool(roi_cfg), roi_cfg.get("rect"),
+                   roi_cfg.get("relative", True),
+                   roi_cfg.get("min_px", DEFAULT_ROI_MIN_PX))
+    rect, _fallback = crop.resolve(w, h)
+    return rect
 
 
 class GaussianBlur(AlgorithmStep):

@@ -19,7 +19,8 @@ from .context import (DEFAULT_ARC_MAX_AREA, DEFAULT_ARC_MAX_LEN,
                       DEFAULT_SEED_TOP, DEFAULT_THRESHOLD_BLOCK,
                       DEFAULT_THRESHOLD_C, DEFAULT_VOTE_BLUR,
                       Context, ProfileSampler, TargetObs)
-from .preprocess import AdaptiveThreshold, CropROI, GaussianBlur, MorphOpen
+from .preprocess import (AdaptiveThreshold, CropROI, GaussianBlur, MorphOpen,
+                         resolve_roi_rect)
 from .centers import (DetectRings, ExtractShortArcs, RefineCenters,
                       SampleProfiles, SelectPeaks, VoteCenters)
 from .rings import BuildTargets, MapResultsToFullImage, pick_main
@@ -27,6 +28,7 @@ from .rings import BuildTargets, MapResultsToFullImage, pick_main
 __all__ = [
     "AlgorithmStep", "Pipeline", "Context", "TargetObs", "ProfileSampler",
     "CropROI", "GaussianBlur", "AdaptiveThreshold", "MorphOpen",
+    "resolve_roi_rect",
     "ExtractShortArcs", "VoteCenters", "SelectPeaks", "RefineCenters",
     "SampleProfiles", "DetectRings", "BuildTargets",
     "MapResultsToFullImage", "pick_main", "build_pipeline", "detect_targets",

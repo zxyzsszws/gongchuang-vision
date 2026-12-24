@@ -1,7 +1,7 @@
 // 页面逻辑：连上视觉、收消息、把画面与各张表更新出来。
-import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224";
-import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224";
-import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224";
+import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224b";
+import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224b";
+import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224b";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");

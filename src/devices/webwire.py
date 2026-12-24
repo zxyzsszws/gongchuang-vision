@@ -85,6 +85,18 @@ def _target_entry(target, is_main):
             "main": bool(is_main)}
 
 
+def _roi_entry(roi):
+    if not roi:
+        return None
+    try:
+        values = [finite(v) for v in roi[:4]]
+    except (TypeError, ValueError, IndexError):
+        return None
+    if len(values) != 4 or any(v is None for v in values):
+        return None
+    return values
+
+
 def _pose_entry(pose):
     if pose is None:
         return None
@@ -142,6 +154,7 @@ def build_frame(data, seq, t, fps):
         "targets": [_target_entry(target, data.main is not None
                                   and _same_target(target, data.main))
                     for target in data.targets],
+        "roi": _roi_entry(getattr(data, "roi", None)),
         "regions": [_region_entry(region, by_index.get(region.index))
                     for region in data.regions],
         "qr": {"text": data.qr_text if isinstance(data.qr_text, str) else None,
