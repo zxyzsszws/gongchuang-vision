@@ -1,4 +1,7 @@
 """USB camera sources and fail-fast camera assembly."""
+import os
+import threading
+
 import cv2
 
 
@@ -7,6 +10,15 @@ class CameraError(RuntimeError):
 
 
 class USBCamera:
+    """Live cameras keep the latest frame in a background capture thread.
+
+    The main request loop then reads that latest frame without waiting for a
+    queued/stale buffer from the camera. File-backed sources (local mp4 replay)
+    stay synchronous so every read advances exactly one frame.
+    """
+
+    FIRST_FRAME_TIMEOUT_S = 2.0
+
     def __init__(self, index, width, height, fps=30.0):
         self._index = index
         self._cap = cv2.VideoCapture(int(index) if str(index).isdigit() else index)
@@ -18,13 +30,69 @@ class USBCamera:
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
         self._cap.set(cv2.CAP_PROP_FPS, float(fps))
 
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._frame = None
+        self._error = None
+        self._thread = None
+        if not self._is_file_source(index):
+            self._thread = threading.Thread(
+                target=self._capture_loop, name="camera-%s" % index, daemon=True)
+            self._thread.start()
+
+    @staticmethod
+    def _is_file_source(index):
+        try:
+            return os.path.isfile(str(index))
+        except (TypeError, ValueError):
+            return False
+
+    def _capture_loop(self):
+        while not self._stop.is_set():
+            try:
+                ok, frame = self._cap.read()
+            except Exception as exc:
+                with self._lock:
+                    self._error = f"camera {self._index} read failed: {exc}"
+                self._ready.set()
+                return
+            if not ok or frame is None:
+                with self._lock:
+                    self._error = f"camera {self._index} stopped returning frames"
+                self._ready.set()
+                return
+            with self._lock:
+                self._frame = frame
+            self._ready.set()
+
     def read(self):
-        ok, frame = self._cap.read()
-        if not ok or frame is None:
-            raise CameraError(f"camera {self._index} stopped returning frames")
-        return ok, frame
+        if self._thread is None:
+            try:
+                ok, frame = self._cap.read()
+            except Exception as exc:
+                raise CameraError(
+                    f"camera {self._index} read failed: {exc}") from exc
+            if not ok or frame is None:
+                raise CameraError(f"camera {self._index} stopped returning frames")
+            return ok, frame
+
+        if not self._ready.is_set():
+            self._ready.wait(timeout=self.FIRST_FRAME_TIMEOUT_S)
+        with self._lock:
+            error = self._error
+            frame = self._frame
+        if error is not None:
+            raise CameraError(error)
+        if frame is None:
+            raise CameraError(f"camera {self._index} returned no frame")
+        return True, frame
 
     def release(self):
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
         self._cap.release()
 
 

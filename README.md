@@ -24,7 +24,7 @@ python -m src.main
 
 启动读取 `config/default.yaml`，终端打印关键摘要，完整配置与细节写入 `logs/run_*.jsonl`。**相机和串口都是必需的**：打开/读取/写入失败立即打印错误并以非零状态退出；`Ctrl-C` 正常退出，进入 `SAFESTOP` 退出码为 1。
 
-装配链路：`CameraFactory`（主摄 + 扫码相机，索引相同则复用）→ `VisionPerceive` → `MatchFSM` ← `SerialLink`。本仓库当前不含 `tests/`，不要假定有现成测试套件。
+装配链路：`CameraFactory`（主摄 + 扫码相机，索引相同则复用）→ `VisionPerceive` → `MatchFSM` ← `SerialLink`。实时相机由后台捕获线程持续读取并保存最新帧，请求到达时直接取最新帧；本地视频文件仍按请求同步逐帧读取。本仓库当前不含 `tests/`，不要假定有现成测试套件。
 
 ## 三个任务
 
@@ -138,5 +138,5 @@ docs/              # protocol.md、debug-stream.md、deploy-jetson.md
 - 颜色表按现有素材标定，换光照/相机要重调；黑色物料没有实测素材。
 - 任务 3 的半径/间距过滤与 yaw 尚未在真实靶纸上复测；`focal_px` 偏差会直接造成位置比例误差。
 - 未在 Jetson、真实相机 + 串口上做联调；网页调试流只在 Windows 本机做过冒烟。
-- 相机读取同步单线程：请求处理期间一帧读/算一次，慢帧会让实际取帧间隔大于 `frame_interval_ms`。
+- 实时相机后台线程只保留最新一帧，轮询比相机帧率快时会重复拿到同一帧（按未变化处理）；慢帧会让实际取帧间隔大于 `frame_interval_ms`。
 - 一次只处理一条请求，任务 2 与任务 3 不能同时进行。
