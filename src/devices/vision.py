@@ -30,8 +30,8 @@ from .camera import CameraError
 # 任务 2 的 motion 用一张缩小后的三区域主色块色号图来算。
 MOTION_SMALL_SIZE = (400, 325)
 MOTION_CONTOUR_MIN_AREA = 20.0
-MOTION_CONTOUR_EPSILON_PX = 1.5
-MOTION_CONTOUR_MAX = 16
+MOTION_CONTOUR_EPSILON_PX = 2.0
+MOTION_SMOOTH_SIGMA = 3.0
 
 
 @dataclass
@@ -308,16 +308,21 @@ class VisionPerceive:
                 self._clip_roi(m, origin=(x0, y0))
             if cv2.countNonZero(m) == 0:
                 continue
+            smoothed = self._smooth_region_mask(m, circle, (x0, y0))
+            if smoothed is None:
+                continue
+            m, contour = smoothed
+            polygon = self._contour_polygon(contour, x0, y0)
+            if not polygon:
+                continue
             sub = mask[y0:y1, x0:x1]
             sub[m > 0] = int(reading.color)
             active.append(int(region.index))
-            polygons = self._mask_contours(m, x0, y0)
-            if polygons:
-                contours.append({
-                    "index": int(region.index),
-                    "color": int(reading.color),
-                    "contours": polygons,
-                })
+            contours.append({
+                "index": int(region.index),
+                "color": int(reading.color),
+                "contours": [polygon],
+            })
         if self._motion_roi:
             self._clip_roi(mask)
         if cv2.countNonZero(mask) == 0:
@@ -325,24 +330,53 @@ class VisionPerceive:
         return mask, tuple(active), tuple(contours)
 
     @staticmethod
-    def _mask_contours(mask, x0, y0):
-        """把区域颜色掩膜转成 full-image 坐标下的闭合多边形列表。"""
+    def _largest_component(mask):
+        """只保留面积最大的连通块，其他颜色块返回前直接丢弃。"""
+        if cv2.countNonZero(mask) == 0:
+            return None
+        count, labels, stats, _centroids = cv2.connectedComponentsWithStats(
+            mask, 8)
+        if count <= 1:
+            return None
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        label = 1 + int(np.argmax(areas))
+        if int(areas[label - 1]) <= 0:
+            return None
+        return np.where(labels == label, 255, 0).astype(np.uint8)
+
+    def _smooth_region_mask(self, mask, circle, origin):
+        """单连通块 + 高斯模糊阈值平滑边界，并填掉内部孔洞。"""
+        component = self._largest_component(mask)
+        if component is None:
+            return None
+        blurred = cv2.GaussianBlur(component, (0, 0),
+                                   sigmaX=MOTION_SMOOTH_SIGMA)
+        smoothed = (blurred >= 127).astype(np.uint8) * 255
+        smoothed = cv2.bitwise_and(smoothed, circle)
+        if self._motion_roi:
+            self._clip_roi(smoothed, origin=origin)
+        component = self._largest_component(smoothed)
+        if component is None:
+            return None
         found, _hierarchy = cv2.findContours(
-            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        items = []
-        for contour in found:
-            area = cv2.contourArea(contour)
-            if area < MOTION_CONTOUR_MIN_AREA:
-                continue
-            approx = cv2.approxPolyDP(
-                contour, MOTION_CONTOUR_EPSILON_PX, True).reshape(-1, 2)
-            if len(approx) < 3:
-                continue
-            points = [[int(round(float(p[0]))) + int(x0),
-                       int(round(float(p[1]))) + int(y0)] for p in approx]
-            items.append((area, points))
-        items.sort(key=lambda item: -item[0])
-        return [points for _area, points in items[:MOTION_CONTOUR_MAX]]
+            component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not found:
+            return None
+        contour = max(found, key=cv2.contourArea)
+        if cv2.contourArea(contour) < MOTION_CONTOUR_MIN_AREA:
+            return None
+        filled = np.zeros_like(component)
+        cv2.drawContours(filled, [contour], -1, 255, -1)
+        return filled, contour
+
+    @staticmethod
+    def _contour_polygon(contour, x0, y0):
+        approx = cv2.approxPolyDP(
+            contour, MOTION_CONTOUR_EPSILON_PX, True).reshape(-1, 2)
+        if len(approx) < 3:
+            return []
+        return [[int(round(float(p[0]))) + int(x0),
+                 int(round(float(p[1]))) + int(y0)] for p in approx]
 
     def _clip_roi(self, mask, origin=(0, 0)):
         """配置了 turntable.motion_roi 时，只保留矩形内的像素。"""
