@@ -121,14 +121,19 @@ export function drawFrame(ctx, frame, rect, image) {
     }
   }
 
-  // 转盘三个区域：圆与读数
+  // 转盘三个区域：圆与读数；本帧参与 motion 计算的区域加橙色外圈和 MOTION 标记
+  const motionRegions = new Set((frame.motion_regions || []).filter(isNum));
   for (const r of frame.regions || []) {
     const known = r.color > 0;
-    circle(r.center, r.radius, known ? COLOR_RGB[r.color] || WHITE : DIM, 2);
+    const inMotion = motionRegions.has(r.index);
+    const regionColor = known ? COLOR_RGB[r.color] || WHITE : DIM;
+    if (inMotion) circle(r.center, r.radius + 4, ORANGE, 2);
+    circle(r.center, r.radius, regionColor, 2);
     if (!r.center) continue;
-    const top = `R${r.index} ${known ? `c${r.color} ${fmt(r.fraction, 2)}` : "-"}`;
+    const top = `R${r.index} ${known ? `c${r.color} ${fmt(r.fraction, 2)}` : "-"}` +
+      (inMotion ? " · MOTION" : "");
     label(top, r.center[0] - r.radius, r.center[1] - r.radius - 6,
-          known ? COLOR_RGB[r.color] || WHITE : DIM);
+          inMotion ? ORANGE : regionColor);
   }
 
   // 位姿（最近一次解算）

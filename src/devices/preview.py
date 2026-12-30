@@ -29,6 +29,7 @@ class PreviewData:
     source: str = "main"
     task: int | None = None
     motion: float | None = None
+    motion_regions: tuple = ()
     roi: tuple | None = None
 
 
@@ -93,6 +94,8 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         task = None
     # motion 是任务 2 的判据；其它任务的帧不把它当任务 2 的 motion 展示。
     motion = getattr(solved, "motion", None) if is_main and task in (None, 2) else None
+    motion_regions = (tuple(getattr(solved, "motion_regions", ()) or ())
+                      if is_main and task in (None, 2) else ())
     targets = list(solved.targets) if is_main else []
     cx, cy = w / 2.0, h / 2.0
     min_rings = int(config.target.get("min_rings", 3))
@@ -120,6 +123,7 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         note=solved.note,
         task=task,
         motion=motion,
+        motion_regions=motion_regions,
         roi=roi,
     )
     data.hud = hud_lines(config, data, fsm, fps)

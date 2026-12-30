@@ -97,6 +97,16 @@ def _roi_entry(roi):
     return values
 
 
+def _motion_regions_entry(values):
+    out = []
+    for value in values or ():
+        try:
+            out.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _pose_entry(pose):
     if pose is None:
         return None
@@ -150,6 +160,8 @@ def build_frame(data, seq, t, fps):
         "scale": {"mm_per_px": None,
                   "focal_px": finite(data.focal_px)},
         "motion": finite(getattr(data, "motion", None)),
+        "motion_regions": _motion_regions_entry(
+            getattr(data, "motion_regions", None)),
         "hud": [s for s in data.hud if isinstance(s, str)],
         "targets": [_target_entry(target, data.main is not None
                                   and _same_target(target, data.main))

@@ -1,14 +1,14 @@
 # 单一正常运行模式：相机 + 串口按需应答；调试画面通过 web.port 推送给 frontend/。
 camera:
-  main_index: "meta/color detect1.mp4"              # 主摄 USB 索引
-  qr_index: "meta/qr detect.mp4"                # 扫码相机索引；与 main_index 相同则复用主摄
+  main_index: "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.3:1.0-video-index0"              # 主摄 USB 索引
+  qr_index: "/dev/v4l/by-path/platform-3610000.usb-usb-0:2.1:1.0-video-index0"                # 扫码相机索引；与 main_index 相同则复用主摄
   qr_model_dir: ""                                                                            # WeChatQRCode 4 个模型所在目录；留空用 OpenCV 内建缺省
   width: 1600
   height: 1300
   fps: 30
 
 serial:
-  port: "COM5"
+  port: "/dev/uav_acm"
   baudrate: 115200
 
 # 时序阈值
@@ -17,7 +17,7 @@ timing:
   scan_timeout_s: 3
   turntable_timeout_s: 12
   max_bad_requests: 5
-  result_repeat_count: 1
+  result_repeat_count: 3
 
 # 主圆检测（同心圆靶，虚线环链式流水线）
 target:
@@ -71,8 +71,8 @@ turntable:
   min_fraction: 0.25
   max_runner_up: 0.10
   min_inside_ratio: 0.95
-  motion_on: 10.0
-  motion_off: 3.0
+  motion_on: 2.0
+  motion_off: 1.0
   hold_s: 0.1
   move_hold_s: 0.1
   motion_roi: null
@@ -96,4 +96,4 @@ web:
   interval_ms: 100
   jpeg_quality: 80
   max_width: 1280
-  motion_y_max: 30
+  motion_y_max: 15

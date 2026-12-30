@@ -42,6 +42,7 @@ class SolvedFrame:
     targets: tuple = ()
     readings: tuple = ()
     motion: float | None = None
+    motion_regions: tuple = ()
     regions: tuple = ()
     focal_px: float | None = None
     qr_text: str | None = None
@@ -70,6 +71,7 @@ class VisionPerceive:
         self._frame_new = False
         self._prev_small = None
         self._last_motion = 0.0
+        self._last_motion_regions = ()
         self._motion_missing = False
         self._motion_prev_colors = None
 
@@ -176,16 +178,18 @@ class VisionPerceive:
                    if with_targets else ())
         if with_regions:
             readings = measure_regions(img, self._regions, self._hsv_table)
-            motion = self._motion(img, readings)
+            motion, motion_regions = self._motion(img, readings)
             regions = tuple(self._regions)
         else:
             readings = ()
             motion = None
+            motion_regions = ()
             regions = ()
         h, w = img.shape[:2]
         return SolvedFrame(
             source="main", frame=img, frame_size=(int(w), int(h)),
             targets=targets, readings=readings, motion=motion,
+            motion_regions=motion_regions,
             regions=regions, focal_px=self.focal_px,
             qr_text=self.last_qr_text, qr_boxes=self.last_qr_boxes,
         )
@@ -207,11 +211,12 @@ class VisionPerceive:
         很小的边缘），按整区变化计，避免新物料刚进入时 motion 突然掉下去。
         """
         if not self._frame_new:
-            return self._last_motion
-        mask = self._region_color_mask(img, readings)
+            return self._last_motion, self._last_motion_regions
+        mask, active_regions = self._region_color_mask(img, readings)
         if mask is None:
             self._motion_missing = True
-            return self._last_motion
+            self._last_motion_regions = ()
+            return self._last_motion, ()
         small = cv2.resize(mask, MOTION_SMALL_SIZE, interpolation=cv2.INTER_NEAREST)
         colors = self._region_colors(readings)
         if self._prev_small is None or self._prev_small.shape != small.shape:
@@ -219,7 +224,8 @@ class VisionPerceive:
             self._motion_prev_colors = colors
             self._motion_missing = False
             self._last_motion = 0.0
-            return 0.0
+            self._last_motion_regions = active_regions
+            return 0.0, active_regions
         changed = int(cv2.countNonZero(cv2.absdiff(small, self._prev_small)))
         prev_colors = self._motion_prev_colors or tuple(0 for _ in colors)
         region_areas = self._region_areas(img.shape[:2])
@@ -234,11 +240,13 @@ class VisionPerceive:
         self._prev_small = small
         self._motion_prev_colors = colors
         self._last_motion = diff
-        return diff
+        self._last_motion_regions = active_regions
+        return diff, active_regions
 
     def _region_colors(self, readings):
-        """按区域顺序给出这一帧认出的色号（认不出记 0），用来判断重新识别时是否换了颜色。"""
-        by_index = {r.index: int(r.color) for r in readings if r.color > 0}
+        """按区域顺序给出这一帧通过到位判据的色号（未通过/认不出记 0）。"""
+        by_index = {r.index: int(r.color) for r in readings
+                    if self._region_color_ok(r)}
         return tuple(by_index.get(region.index, 0) for region in self._regions)
 
     def _region_color_ok(self, reading):
@@ -258,9 +266,10 @@ class VisionPerceive:
                 and float(reading.runner_up_fraction) <= self._max_runner_up)
 
     def _region_color_mask(self, img, readings):
-        """三个区域里各自主色块置为当前色号、其他位置置 0；一个主色块都看不到时返回 None。"""
+        """生成当前帧参与 motion 的色号掩膜，并返回这些区域的区域号。"""
         h, w = img.shape[:2]
         mask = np.zeros((h, w), np.uint8)
+        active = []
         by_index = {r.index: r for r in readings}
         for region in self._regions:
             reading = by_index.get(region.index)
@@ -287,9 +296,12 @@ class VisionPerceive:
                 continue
             sub = mask[y0:y1, x0:x1]
             sub[m > 0] = int(reading.color)
+            active.append(int(region.index))
         if self._motion_roi:
             self._clip_roi(mask)
-        return mask if cv2.countNonZero(mask) > 0 else None
+        if cv2.countNonZero(mask) == 0:
+            return None, ()
+        return mask, tuple(active)
 
     def _clip_roi(self, mask):
         """配置了 turntable.motion_roi 时，只保留矩形内的像素。"""
