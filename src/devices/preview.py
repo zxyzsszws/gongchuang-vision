@@ -30,6 +30,7 @@ class PreviewData:
     task: int | None = None
     motion: float | None = None
     motion_regions: tuple = ()
+    motion_contours: tuple = ()
     roi: tuple | None = None
 
 
@@ -96,6 +97,8 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
     motion = getattr(solved, "motion", None) if is_main and task in (None, 2) else None
     motion_regions = (tuple(getattr(solved, "motion_regions", ()) or ())
                       if is_main and task in (None, 2) else ())
+    motion_contours = (tuple(getattr(solved, "motion_contours", ()) or ())
+                       if is_main and task in (None, 2) else ())
     targets = list(solved.targets) if is_main else []
     cx, cy = w / 2.0, h / 2.0
     min_rings = int(config.target.get("min_rings", 3))
@@ -124,6 +127,7 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         task=task,
         motion=motion,
         motion_regions=motion_regions,
+        motion_contours=motion_contours,
         roi=roi,
     )
     data.hud = hud_lines(config, data, fsm, fps)

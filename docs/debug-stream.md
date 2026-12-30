@@ -94,6 +94,12 @@ WebSocket 上有两种帧：
   "scale": {"mm_per_px": null, "focal_px": 380.0},
   "motion": 18.4,
   "motion_regions": [1],
+  "motion_contours": [
+    {
+      "index": 1, "color": 1,
+      "contours": [[[690, 570], [835, 566], [850, 640], [760, 705], [688, 662]]]
+    }
+  ],
   "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0", "1600x1300  fps=9.8  src=main"],
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
@@ -126,6 +132,10 @@ WebSocket 上有两种帧：
 | `scale.focal_px` | number 或 null | 来自配置 `circle.focal_px`（焦距换算到像素）；未配置或非正就是 `null` |
 | `motion` | number 或 null | 这一帧有物料区域主色块色号掩膜的变化百分比（0~100）：三个区域圆内各自主导色块（只含满足到位判据的主色：`presence=centroid` 时全部主导色，`containment` 时 `inside_ratio >= min_inside_ratio`，`fraction` 时 `fraction >= min_fraction` 且 `runner_up_fraction <= max_runner_up`）置为色号（1~6）、其他为 0 的缩小图与上一帧色号或有无不同的像素数 ÷（当前或上一帧存在物料的区域面积之和，等半径即区域个数 × 单个区域面积；单个区域面积按 `π·(radius·scale_x)·(radius·scale_y)` 计算）× 100，与任务 2 停止判据同源；只有任务 2 的主摄帧有值，扫码帧、任务 3 帧为 `null`。门限见 `hello.config.turntable.motion_on` / `motion_off` |
 | `motion_regions` | [int] | 当前帧参与 `motion` 色号掩膜计算的区域号列表（只含本帧通过到位判据并写入掩膜的区域，按区域号排）；只有任务 2 的主摄帧可能非空，其他任务或没有可用区域时为空数组 |
+| `motion_contours` | [对象] | 当前帧参与 `motion` 计算的颜色轮廓，只有任务 2 主摄帧可能非空；空数组表示当前帧没有参与计算的区域 |
+| `motion_contours[].index` | int | 区域号 |
+| `motion_contours[].color` | int | 该区域写入 motion 掩膜的主色色号 |
+| `motion_contours[].contours` | [[[x, y], …], …] | 该区域颜色掩膜的闭合多边形列表（画面像素坐标，可能有多个连通块；前端按多边形描边） |
 | `hud` | [string] | 面板文字，全是 ASCII，网页左上角浮层原样显示 |
 | `targets` | [对象] | 这一帧检出的同心圆靶，按外圈半径从大到小；只有任务 3 的主摄帧会跑圆靶检测，任务 2 帧与 `source` 为 `"qr"` 的帧为空数组 |
 | `targets[].center` | `[x, y]` | 圆心 |

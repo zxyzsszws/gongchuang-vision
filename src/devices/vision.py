@@ -29,6 +29,9 @@ from .camera import CameraError
 
 # 任务 2 的 motion 用一张缩小后的三区域主色块色号图来算。
 MOTION_SMALL_SIZE = (400, 325)
+MOTION_CONTOUR_MIN_AREA = 20.0
+MOTION_CONTOUR_EPSILON_PX = 1.5
+MOTION_CONTOUR_MAX = 16
 
 
 @dataclass
@@ -43,6 +46,7 @@ class SolvedFrame:
     readings: tuple = ()
     motion: float | None = None
     motion_regions: tuple = ()
+    motion_contours: tuple = ()
     regions: tuple = ()
     focal_px: float | None = None
     qr_text: str | None = None
@@ -72,6 +76,7 @@ class VisionPerceive:
         self._prev_small = None
         self._last_motion = 0.0
         self._last_motion_regions = ()
+        self._last_motion_contours = ()
         self._motion_missing = False
         self._motion_prev_colors = None
 
@@ -178,18 +183,19 @@ class VisionPerceive:
                    if with_targets else ())
         if with_regions:
             readings = measure_regions(img, self._regions, self._hsv_table)
-            motion, motion_regions = self._motion(img, readings)
+            motion, motion_regions, motion_contours = self._motion(img, readings)
             regions = tuple(self._regions)
         else:
             readings = ()
             motion = None
             motion_regions = ()
+            motion_contours = ()
             regions = ()
         h, w = img.shape[:2]
         return SolvedFrame(
             source="main", frame=img, frame_size=(int(w), int(h)),
             targets=targets, readings=readings, motion=motion,
-            motion_regions=motion_regions,
+            motion_regions=motion_regions, motion_contours=motion_contours,
             regions=regions, focal_px=self.focal_px,
             qr_text=self.last_qr_text, qr_boxes=self.last_qr_boxes,
         )
@@ -211,12 +217,15 @@ class VisionPerceive:
         很小的边缘），按整区变化计，避免新物料刚进入时 motion 突然掉下去。
         """
         if not self._frame_new:
-            return self._last_motion, self._last_motion_regions
-        mask, active_regions = self._region_color_mask(img, readings)
+            return (self._last_motion, self._last_motion_regions,
+                    self._last_motion_contours)
+        mask, active_regions, active_contours = self._region_color_mask(
+            img, readings)
         if mask is None:
             self._motion_missing = True
             self._last_motion_regions = ()
-            return self._last_motion, ()
+            self._last_motion_contours = ()
+            return self._last_motion, (), ()
         small = cv2.resize(mask, MOTION_SMALL_SIZE, interpolation=cv2.INTER_NEAREST)
         colors = self._region_colors(readings)
         if self._prev_small is None or self._prev_small.shape != small.shape:
@@ -225,7 +234,8 @@ class VisionPerceive:
             self._motion_missing = False
             self._last_motion = 0.0
             self._last_motion_regions = active_regions
-            return 0.0, active_regions
+            self._last_motion_contours = active_contours
+            return 0.0, active_regions, active_contours
         changed = int(cv2.countNonZero(cv2.absdiff(small, self._prev_small)))
         prev_colors = self._motion_prev_colors or tuple(0 for _ in colors)
         region_areas = self._region_areas(img.shape[:2])
@@ -241,7 +251,8 @@ class VisionPerceive:
         self._motion_prev_colors = colors
         self._last_motion = diff
         self._last_motion_regions = active_regions
-        return diff, active_regions
+        self._last_motion_contours = active_contours
+        return diff, active_regions, active_contours
 
     def _region_colors(self, readings):
         """按区域顺序给出这一帧通过到位判据的色号（未通过/认不出记 0）。"""
@@ -266,10 +277,11 @@ class VisionPerceive:
                 and float(reading.runner_up_fraction) <= self._max_runner_up)
 
     def _region_color_mask(self, img, readings):
-        """生成当前帧参与 motion 的色号掩膜，并返回这些区域的区域号。"""
+        """生成当前帧参与 motion 的色号掩膜、区域号和颜色轮廓。"""
         h, w = img.shape[:2]
         mask = np.zeros((h, w), np.uint8)
         active = []
+        contours = []
         by_index = {r.index: r for r in readings}
         for region in self._regions:
             reading = by_index.get(region.index)
@@ -292,26 +304,56 @@ class VisionPerceive:
             cv2.circle(circle, (int(round(cx)) - x0, int(round(cy)) - y0),
                        rad, 255, -1)
             m = cv2.bitwise_and(m, circle)
+            if self._motion_roi:
+                self._clip_roi(m, origin=(x0, y0))
             if cv2.countNonZero(m) == 0:
                 continue
             sub = mask[y0:y1, x0:x1]
             sub[m > 0] = int(reading.color)
             active.append(int(region.index))
+            polygons = self._mask_contours(m, x0, y0)
+            if polygons:
+                contours.append({
+                    "index": int(region.index),
+                    "color": int(reading.color),
+                    "contours": polygons,
+                })
         if self._motion_roi:
             self._clip_roi(mask)
         if cv2.countNonZero(mask) == 0:
-            return None, ()
-        return mask, tuple(active)
+            return None, (), ()
+        return mask, tuple(active), tuple(contours)
 
-    def _clip_roi(self, mask):
+    @staticmethod
+    def _mask_contours(mask, x0, y0):
+        """把区域颜色掩膜转成 full-image 坐标下的闭合多边形列表。"""
+        found, _hierarchy = cv2.findContours(
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        items = []
+        for contour in found:
+            area = cv2.contourArea(contour)
+            if area < MOTION_CONTOUR_MIN_AREA:
+                continue
+            approx = cv2.approxPolyDP(
+                contour, MOTION_CONTOUR_EPSILON_PX, True).reshape(-1, 2)
+            if len(approx) < 3:
+                continue
+            points = [[int(round(float(p[0]))) + int(x0),
+                       int(round(float(p[1]))) + int(y0)] for p in approx]
+            items.append((area, points))
+        items.sort(key=lambda item: -item[0])
+        return [points for _area, points in items[:MOTION_CONTOUR_MAX]]
+
+    def _clip_roi(self, mask, origin=(0, 0)):
         """配置了 turntable.motion_roi 时，只保留矩形内的像素。"""
         try:
             x1, y1, x2, y2 = (int(v) for v in self._motion_roi)
         except (TypeError, ValueError):
             return
+        ox, oy = int(origin[0]), int(origin[1])
         h, w = mask.shape[:2]
-        x1, x2 = max(0, min(w, x1)), max(0, min(w, x2))
-        y1, y2 = max(0, min(h, y1)), max(0, min(h, y2))
+        x1, x2 = max(0, min(w, x1 - ox)), max(0, min(w, x2 - ox))
+        y1, y2 = max(0, min(h, y1 - oy)), max(0, min(h, y2 - oy))
         if x2 <= x1 or y2 <= y1:
             mask[:] = 0
             return

@@ -121,14 +121,31 @@ export function drawFrame(ctx, frame, rect, image) {
     }
   }
 
-  // 转盘三个区域：圆与读数；本帧参与 motion 计算的区域加橙色外圈和 MOTION 标记
+  // 转盘三个区域：圆与读数；本帧参与 motion 计算的区域画出颜色掩膜轮廓
   const motionRegions = new Set((frame.motion_regions || []).filter(isNum));
+  const motionContours = new Map();
+  for (const item of frame.motion_contours || []) {
+    if (!item || !isNum(item.index)) continue;
+    motionRegions.add(item.index);
+    motionContours.set(item.index, item.contours || []);
+  }
+  const polygon = (pts) => {
+    const valid = (pts || []).filter((p) => p && isNum(p[0]) && isNum(p[1]));
+    if (valid.length < 3) return;
+    ctx.beginPath();
+    ctx.moveTo(X(valid[0][0]), Y(valid[0][1]));
+    for (const p of valid.slice(1)) ctx.lineTo(X(p[0]), Y(p[1]));
+    ctx.closePath();
+    ctx.strokeStyle = ORANGE;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  };
   for (const r of frame.regions || []) {
     const known = r.color > 0;
     const inMotion = motionRegions.has(r.index);
     const regionColor = known ? COLOR_RGB[r.color] || WHITE : DIM;
-    if (inMotion) circle(r.center, r.radius + 4, ORANGE, 2);
     circle(r.center, r.radius, regionColor, 2);
+    for (const pts of motionContours.get(r.index) || []) polygon(pts);
     if (!r.center) continue;
     const top = `R${r.index} ${known ? `c${r.color} ${fmt(r.fraction, 2)}` : "-"}` +
       (inMotion ? " · MOTION" : "");

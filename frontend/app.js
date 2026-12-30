@@ -1,7 +1,7 @@
 // 页面逻辑：连上视觉、收消息、把画面与各张表更新出来。
-import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224d";
-import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224d";
-import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224d";
+import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224e";
+import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224e";
+import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224e";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");
@@ -291,7 +291,8 @@ function renderTables(frame) {
     const runner = known && r.runner_up
       ? `${esc(colorName(r.runner_up))} ${num(r.runner_up_fraction, 3)}`
       : "-";
-    const inMotion = (frame?.motion_regions || []).includes(r.index);
+    const inMotion = (frame?.motion_regions || []).includes(r.index) ||
+      (frame?.motion_contours || []).some((item) => item?.index === r.index);
     return `<div class="region"><div class="region-main">` +
       `<span class="region-name">${r.index} 号区域</span>${color}</div>` +
       `<div class="region-sub">占比 ${val(r.fraction, 3)} · 第二名 ${runner}` +

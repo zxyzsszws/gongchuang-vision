@@ -107,6 +107,34 @@ def _motion_regions_entry(values):
     return out
 
 
+def _motion_contours_entry(values):
+    out = []
+    for item in values or ():
+        if not isinstance(item, dict):
+            continue
+        try:
+            index = int(item.get("index"))
+            color = int(item.get("color", 0))
+        except (TypeError, ValueError):
+            continue
+        polygons = []
+        for polygon in item.get("contours", ()) or ():
+            points = []
+            for point in polygon or ():
+                try:
+                    x, y = finite(point[0]), finite(point[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if x is None or y is None:
+                    continue
+                points.append([int(round(x)), int(round(y))])
+            if len(points) >= 3:
+                polygons.append(points)
+        if polygons:
+            out.append({"index": index, "color": color, "contours": polygons})
+    return out
+
+
 def _pose_entry(pose):
     if pose is None:
         return None
@@ -162,6 +190,8 @@ def build_frame(data, seq, t, fps):
         "motion": finite(getattr(data, "motion", None)),
         "motion_regions": _motion_regions_entry(
             getattr(data, "motion_regions", None)),
+        "motion_contours": _motion_contours_entry(
+            getattr(data, "motion_contours", None)),
         "hud": [s for s in data.hud if isinstance(s, str)],
         "targets": [_target_entry(target, data.main is not None
                                   and _same_target(target, data.main))
