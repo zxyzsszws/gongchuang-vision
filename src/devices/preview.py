@@ -5,6 +5,7 @@ exact frame that a vision request just decoded/measured, so the web view shows
 the same image and readings the task used. The data is delivered to the
 configured web debug stream; no local window is opened.
 """
+import math
 from dataclasses import dataclass, field
 
 from ..algorithms.ring_detect import pick_main, resolve_roi_rect
@@ -32,6 +33,7 @@ class PreviewData:
     motion_regions: tuple = ()
     motion_contours: tuple = ()
     roi: tuple | None = None
+    capture_fps: float | None = None
 
 
 def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
@@ -48,7 +50,9 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     else:
         lines.append("fsm=%s" % getattr(fsm, "state", "-"))
 
-    lines.append("%dx%d  fps=%.1f  src=%s" % (w, h, fps, data.source))
+    cap = "-" if data.capture_fps is None else "%.1f" % data.capture_fps
+    lines.append("%dx%d  push_fps=%.1f  capture_fps=%s  src=%s" % (
+        w, h, fps, cap, data.source))
 
     focal = "-" if data.focal_px is None else "%.1f" % data.focal_px
     lines.append("focal_px=%s" % focal)
@@ -84,7 +88,8 @@ def hud_lines(config, data: PreviewData, fsm=None, fps=0.0):
     return lines
 
 
-def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
+def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None,
+                     capture_fps=None):
     """Build one preview frame from a solved request frame (no new I/O)."""
     canvas = solved.frame
     h, w = canvas.shape[:2]
@@ -129,6 +134,7 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
         motion_regions=motion_regions,
         motion_contours=motion_contours,
         roi=roi,
+        capture_fps=capture_fps,
     )
     data.hud = hud_lines(config, data, fsm, fps)
     return data
@@ -137,14 +143,33 @@ def data_from_solved(config, solved, fsm=None, fps=0.0, pose=None):
 class DebugView:
     """Hand one solved request frame to the web stream (never reads a camera)."""
 
-    def __init__(self, config):
+    def __init__(self, config, camera=None):
         self.config = config
+        self._camera = camera
         self._prev_t = None
         self._fps = 0.0
         self._sink = None
 
     def attach_sink(self, sink):
         self._sink = sink
+
+    def _capture_fps(self, source):
+        reader = getattr(self._camera, "capture_fps", None)
+        if reader is None:
+            return None
+        try:
+            value = reader(source)
+        except TypeError:
+            try:
+                value = reader()
+            except Exception:
+                return None
+        except Exception:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        return value if math.isfinite(value) else None
 
     def publish(self, solved, fsm=None, now=0.0, pose=None):
         if self._sink is None or solved is None:
@@ -153,7 +178,10 @@ class DebugView:
             inst = 1.0 / (now - self._prev_t)
             self._fps = inst if self._fps == 0.0 else 0.7 * self._fps + 0.3 * inst
         self._prev_t = now
-        data = data_from_solved(self.config, solved, fsm, self._fps, pose=pose)
+        source = getattr(solved, "source", "main")
+        data = data_from_solved(
+            self.config, solved, fsm, self._fps, pose=pose,
+            capture_fps=self._capture_fps(source))
         self._sink(data, self._fps, fsm, now)
 
     def close(self):

@@ -40,7 +40,8 @@ class Application:
         self.link = SerialLink(self.cfg.serial.port, self.cfg.serial.baudrate)
         self.perceive = VisionPerceive(self.cam, self.cfg)
         self.stream = self._start_web_stream()
-        self.view = DebugView(self.cfg) if self.stream is not None else None
+        self.view = (DebugView(self.cfg, self.cam)
+                     if self.stream is not None else None)
         if self.view is not None:
             self.view.attach_sink(self.stream.push)
         self.fsm = MatchFSM(

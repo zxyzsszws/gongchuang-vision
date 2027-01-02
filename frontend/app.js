@@ -1,7 +1,7 @@
 // 页面逻辑：连上视觉、收消息、把画面与各张表更新出来。
-import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20261224e";
-import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20261224e";
-import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20261224e";
+import { buildUrls, connect, mergeEvents, normalizeHost, probe } from "./stream.js?v=20270102a";
+import { drawFrame, drawNotice, fitRect } from "./overlay.js?v=20270102a";
+import { drawMotionChart, MOTION_WINDOW_S } from "./motion-chart.js?v=20270102a";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("scene");
@@ -258,10 +258,14 @@ function renderHud(lines) {
 
 function renderTables(frame) {
   const sourceLabel = { main: "主摄", qr: "扫码" };
+  const captureFps = !frame ? "-"
+    : Number.isFinite(frame.capture_fps) ? num(frame.capture_fps, 1, " 帧/秒")
+    : frame.capture_fps === null ? "文件源" : "-";
   const stats = [
     ["帧", frame ? `${frame.seq}` : "-"],
     ["画面来源", frame ? (sourceLabel[frame.source] || frame.source || "-") : "-"],
     ["推送速率", num(frame?.fps, 1, " 帧/秒")],
+    ["采集帧率", captureFps],
     ["时钟", num(frame?.t, 2, " 秒")],
     ["画面尺寸", frame?.frame_size ? frame.frame_size.join(" × ") : "-"],
     ["焦距", frame ? na(frame.scale.focal_px === null ? null

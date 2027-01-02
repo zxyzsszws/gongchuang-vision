@@ -77,7 +77,7 @@ python -m src.main
 `web.port`（缺省 `8765`）开启只读调试流，启动后打印 `ws://<ip>:<port>/ws`。浏览器打开 `frontend/index.html`（零构建，托管见 `frontend/README.md`）连接。本地不弹任何 OpenCV 窗口。
 
 - 只在收到请求并解算帧时推送 `frame`（含画面 JPEG + JSON）；没有请求不读相机、不推画面。
-- 任务 1 推扫码帧（`source="qr"`），任务 2/3 推主摄帧（`source="main"`），任务判定与调试共用同一次解算结果。
+- 任务 1 推扫码帧（`source="qr"`），任务 2/3 推主摄帧（`source="main"`），任务判定与调试共用同一次解算结果。网页状态栏区分解算帧推送速率 `fps` 与对应相机后台采集线程的实测帧率 `capture_fps`（文件源为 `null`）。
 - 画面标记由网页按坐标绘制：任务 1 看二维码框，任务 2 看三区域颜色/占比与 motion 折线图（当前帧参与 motion 计算的区域每区只保留最大连通块，轮廓经平滑后画出并标 `MOTION`），任务 3 看同心圆靶、检测 ROI 橙色虚线框与位姿。任务 2 帧无圆靶，任务 3 帧无三区域读数与 motion。
 - 编码和发送在后台线程；慢浏览器会丢旧帧并被断开，不阻塞主循环。字段与字节布局全部见 `docs/debug-stream.md`，`frontend/` 只依赖该文档。
 - 可配置 `web.port`（`0` 关闭）、`host`、`interval_ms`、`jpeg_quality`、`max_width`，以及 motion 折线图 y 轴上限 `web.motion_y_max`（正数固定该上限；`null` 或非正数时自动缩放）。

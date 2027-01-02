@@ -1,6 +1,8 @@
 """USB camera sources and fail-fast camera assembly."""
 import os
 import threading
+import time
+from collections import deque
 
 import cv2
 
@@ -18,6 +20,7 @@ class USBCamera:
     """
 
     FIRST_FRAME_TIMEOUT_S = 2.0
+    FPS_WINDOW_S = 1.0
 
     def __init__(self, index, width, height, fps=30.0):
         self._index = index
@@ -35,6 +38,7 @@ class USBCamera:
         self._ready = threading.Event()
         self._frame = None
         self._error = None
+        self._capture_fps = 0.0
         self._thread = None
         if not self._is_file_source(index):
             self._thread = threading.Thread(
@@ -49,6 +53,7 @@ class USBCamera:
             return False
 
     def _capture_loop(self):
+        times = deque()
         while not self._stop.is_set():
             try:
                 ok, frame = self._cap.read()
@@ -62,9 +67,27 @@ class USBCamera:
                     self._error = f"camera {self._index} stopped returning frames"
                 self._ready.set()
                 return
+            now = time.monotonic()
+            times.append(now)
+            while len(times) > 2 and now - times[0] > self.FPS_WINDOW_S:
+                times.popleft()
+            span = times[-1] - times[0]
+            fps = ((len(times) - 1) / span
+                   if len(times) >= 2 and span > 0.0 else 0.0)
             with self._lock:
                 self._frame = frame
+                self._capture_fps = fps
             self._ready.set()
+
+    def capture_fps(self, source=None):
+        """Measured frame rate of the background capture thread.
+
+        ``None`` for synchronous file sources, which have no capture thread.
+        """
+        if self._thread is None:
+            return None
+        with self._lock:
+            return float(self._capture_fps)
 
     def read(self):
         if self._thread is None:
@@ -110,6 +133,11 @@ class MultiCamera:
         if self._qr is None:
             return self._main.read()
         return self._qr.read()
+
+    def capture_fps(self, source="main"):
+        if source == "qr" and self._qr is not None:
+            return self._qr.capture_fps(source)
+        return self._main.capture_fps(source)
 
     def release(self):
         self._main.release()

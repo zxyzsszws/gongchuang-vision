@@ -180,6 +180,7 @@ def build_frame(data, seq, t, fps):
         "seq": int(seq),
         "t": finite(t),
         "fps": finite(fps),
+        "capture_fps": finite(getattr(data, "capture_fps", None)),
         "source": source,
         "task": task,
         "has_image": has_image,

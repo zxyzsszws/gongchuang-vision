@@ -86,6 +86,7 @@ WebSocket 上有两种帧：
   "seq": 12,
   "t": 3.42,
   "fps": 9.8,
+  "capture_fps": 29.9,
   "source": "main",
   "task": 2,
   "has_image": true,
@@ -100,7 +101,7 @@ WebSocket 上有两种帧：
       "contours": [[[690, 570], [835, 566], [850, 640], [760, 705], [688, 662]]]
     }
   ],
-  "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0", "1600x1300  fps=9.8  src=main"],
+  "hud": ["fsm=SERVICE task1/2/3=1:2/2:0/3:0 bad=0 resend=0", "1600x1300  push_fps=9.8  capture_fps=29.9  src=main"],
   "targets": [
     {"center": [748.5, 489.0], "radius_px": 95.2, "rings": 5, "main": true}
   ],
@@ -122,6 +123,7 @@ WebSocket 上有两种帧：
 | `seq` | int | 帧序号，从 1 起递增，到 2³²−1 后回绕。与这一帧图片二进制帧头里的 `seq` 相同 |
 | `t` | int/float | 视觉主循环时钟（秒） |
 | `fps` | number | 最近解算帧的实际推送速率，不是相机的帧率 |
+| `capture_fps` | number 或 null | `source` 对应相机后台采集线程的实测帧率（最近约 1 秒窗口内的平均帧率）；本地视频文件源同步读取、没有独立采集线程时为 `null` |
 | `source` | string | 这一帧来自哪台相机：`"main"` 主摄（任务 2/3），`"qr"` 扫码相机（任务 1） |
 | `task` | int 或 null | 触发这一帧的请求任务码：`1` 扫码、`2` 转盘目标区域、`3` 三圆位姿；没有任务上下文时为 `null` |
 | `has_image` | bool | 为 `false` 时这一帧没有图片，网页自己画一张底图 |
