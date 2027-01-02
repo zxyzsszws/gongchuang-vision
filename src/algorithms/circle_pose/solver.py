@@ -14,7 +14,8 @@ from .transforms import _norm_deg, _project, _unproject, predict_radius_px
 def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
                       camera_height_mm, arm_l_mm, diff=(0.0, 0.0, 0.0),
                       radius_tol=0.15, spacing_tol=0.10,
-                      collinear_tol_px=6.0, scale_tol=0.15):
+                      collinear_tol_px=6.0, scale_tol=0.15,
+                      fallback_radius_range=None):
     """由画面里的同心圆靶解出 body 原点在 circle sys 里的 (x, y) 与 yaw。
 
     ``targets`` 是 ``ring_detect.TargetObs`` 列表；``frame_size`` 是 ``(w, h)``，
@@ -22,6 +23,9 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
 
     失败时 ``x_mm`` / ``y_mm`` / ``yaw_deg`` 一律 0，``detail`` 里写明原因，
     调用方把 ``detail`` / ``judged`` 摘要写进结构化日志。**记录过程不改变判定**。
+
+    ``camera_height_mm <= 0`` 表示高度未知：跳过预测半径过滤、尺度一致性校验，
+    用 ``fallback_radius_range``（或全部圆）作候选，用实测半径解算 x/y/yaw。
     """
     judged = []
 
@@ -34,41 +38,76 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
     if not frame_size:
         return fail(ST_NOT_READY, "没有画面")
 
-    try:
-        rpx_pred = predict_radius_px(r_mm, focal_px, camera_height_mm)
-    except (TypeError, ValueError) as exc:
-        return fail(ST_NOT_READY, f"算不出预测半径：{exc}")
+    cam_h = float(camera_height_mm or 0.0)
+    height_known = cam_h > 0.0
+    rpx_pred = lo = hi = None
+    if height_known:
+        try:
+            rpx_pred = predict_radius_px(r_mm, focal_px, cam_h)
+        except (TypeError, ValueError) as exc:
+            return fail(ST_NOT_READY, f"算不出预测半径：{exc}")
+        lo, hi = (1.0 - radius_tol) * rpx_pred, (1.0 + radius_tol) * rpx_pred
 
-    lo, hi = (1.0 - radius_tol) * rpx_pred, (1.0 + radius_tol) * rpx_pred
+    fallback_lo = fallback_hi = None
+    if not height_known and fallback_radius_range:
+        try:
+            values = [float(v) for v in fallback_radius_range[:2]]
+            if len(values) == 2 and min(values) > 0.0:
+                fallback_lo, fallback_hi = sorted(values)
+        except (TypeError, ValueError, IndexError):
+            fallback_lo = fallback_hi = None
+
     for t in targets:
-        kept = lo <= float(t.radius_px) <= hi
-        judged.append((t, kept,
-                       "" if kept else "半径 %.1f 不在 [%.1f, %.1f]"
-                       % (t.radius_px, lo, hi)))
+        radius = float(t.radius_px)
+        if height_known:
+            kept = lo <= radius <= hi
+            why = "" if kept else "半径 %.1f 不在 [%.1f, %.1f]" % (
+                radius, lo, hi)
+        elif fallback_lo is not None:
+            kept = fallback_lo <= radius <= fallback_hi
+            why = "" if kept else "半径 %.1f 不在搜索范围 [%.1f, %.1f]" % (
+                radius, fallback_lo, fallback_hi)
+        else:
+            kept, why = True, ""
+        judged.append((t, kept, why))
     cands = [t for t, kept, _why in judged if kept]
     if len(cands) < 3:
-        return fail(ST_NOT_READY, f"半径合格的圆只有 {len(cands)} 个，不足 3 个",
-                    rpx_pred=round(rpx_pred, 3), seen=len(targets),
-                    rpx_lo=round(lo, 3), rpx_hi=round(hi, 3),
+        if height_known:
+            return fail(ST_NOT_READY,
+                        f"半径合格的圆只有 {len(cands)} 个，不足 3 个",
+                        rpx_pred=round(rpx_pred, 3), seen=len(targets),
+                        rpx_lo=round(lo, 3), rpx_hi=round(hi, 3),
+                        radius_tol=radius_tol)
+        return fail(ST_NOT_READY,
+                    f"高度未知时合格圆只有 {len(cands)} 个，不足 3 个",
+                    rpx_pred=None, seen=len(targets),
+                    rpx_lo=fallback_lo, rpx_hi=fallback_hi,
                     radius_tol=radius_tol)
 
     if len(cands) > MAX_CANDIDATES:
-        # 噪声圆太多：只留半径最接近预测值的那些，避免组合数爆炸
-        cands = sorted(cands, key=lambda t: abs(t.radius_px - rpx_pred))
+        # 噪声圆太多：只留半径最接近预测值（或中位数）的那些，避免组合数爆炸
+        if height_known:
+            cands = sorted(cands, key=lambda t: abs(t.radius_px - rpx_pred))
+        else:
+            radii = sorted(float(t.radius_px) for t in cands)
+            median = radii[len(radii) // 2]
+            cands = sorted(cands, key=lambda t: abs(t.radius_px - median))
         cands = cands[:MAX_CANDIDATES]
 
     # 尺度用实测半径（三圆平均），不依赖 h 准不准
     mean_radius = sum(float(t.radius_px) for t in cands) / len(cands)
     k_meas = float(r_mm) / mean_radius
-    k_height = float(camera_height_mm) / float(focal_px)
-    scale_err = abs(k_meas / k_height - 1.0)
-    if scale_err > float(scale_tol):
-        return fail(ST_NOT_READY,
-                    f"实测尺度 {k_meas:.4f} 与 高度/焦距 {k_height:.4f} "
-                    f"相差 {scale_err:.1%}，h 或 focal_px 填错了",
-                    k_meas=round(k_meas, 4), k_height=round(k_height, 4),
-                    scale_err=round(scale_err, 4), scale_tol=scale_tol,
-                    rpx_pred=round(rpx_pred, 3))
+    k_height = scale_err = None
+    if height_known:
+        k_height = float(cam_h) / float(focal_px)
+        scale_err = abs(k_meas / k_height - 1.0)
+        if scale_err > float(scale_tol):
+            return fail(ST_NOT_READY,
+                        f"实测尺度 {k_meas:.4f} 与 高度/焦距 {k_height:.4f} "
+                        f"相差 {scale_err:.1%}，h 或 focal_px 填错了",
+                        k_meas=round(k_meas, 4), k_height=round(k_height, 4),
+                        scale_err=round(scale_err, 4), scale_tol=scale_tol,
+                        rpx_pred=round(rpx_pred, 3))
 
     spacing_px = float(spacing_mm) / k_meas
     picked, rejected = _select_triple(cands, spacing_px, float(spacing_tol),
@@ -126,11 +165,17 @@ def solve_circle_pose(targets, frame_size, *, r_mm, spacing_mm, focal_px,
         x_mm=x_mm, y_mm=y_mm, yaw_deg=yaw, status=ST_OK, grade=GRADE_GOOD,
         origin_px=origin, mm_per_px=k_meas,
         detail={
-            "score": round(score, 4), "k_height": round(k_height, 4),
+            "score": round(score, 4),
+            "height_known": height_known,
+            "k_height": round(k_height, 4) if k_height is not None else None,
             "k_meas": round(k_meas, 4),
-            "scale_err": round(scale_err, 4), "scale_tol": scale_tol,
-            "rpx_pred": round(rpx_pred, 3),
-            "rpx_lo": round(lo, 3), "rpx_hi": round(hi, 3),
+            "scale_err": (round(scale_err, 4)
+                          if scale_err is not None else None),
+            "scale_tol": scale_tol,
+            "rpx_pred": (round(rpx_pred, 3)
+                         if rpx_pred is not None else None),
+            "rpx_lo": round(lo, 3) if lo is not None else None,
+            "rpx_hi": round(hi, 3) if hi is not None else None,
             "rpx_mean": round(mean_radius, 3),
             "spacing_px": round(spacing_px, 2),
             "spacing_adj_a_px": round(adj_a, 2),

@@ -211,7 +211,7 @@ WebSocket 上有两种帧：
 | `TURNTABLE_TIMEOUT` | 等到超时也没等到符合条件的转盘停止/目标色 | |
 | `TURNTABLE_NO_TARGETS` | 任务 2 请求到来时还没有成功扫码得到 targets | |
 | `POSE` / `POSE_FAIL` | 任务 3 解算成功 / 失败 | 成功时带 `x_mm`、`y_mm`、`yaw_deg` |
-| `POSE_NO_HEIGHT` / `POSE_NO_FOCAL` | 任务 3 缺少依据（h 为 0 或配置里没有合法 `circle.focal_px`），没有解 | |
+| `POSE_NO_FOCAL` | 任务 3 需要按高度预测半径但配置里没有合法 `circle.focal_px`，没有解 | |
 
 网页必须容忍表外的 `kind`：照常显示 `text`，类型标签直接写 `kind`。
 

@@ -64,12 +64,13 @@ python -m src.main
 解算步骤：
 
 1. 用相机高度 `H = h + diff_z` 预测半径 `rpx = focal_px * r_mm / H`，按 `radius_tol` 过滤圆；
-2. 找共线且相邻间距符合 `spacing_mm` 的三个圆；找不到回 `ST_UNSOLVABLE`；
-3. 用实测半径算尺度和 yaw，并用 `H / focal_px` 做一致性校验，偏差过大回 `ST_NOT_READY`；
-4. 三圆共线有 180° 歧义，取 `|yaw|` 较小的候选；
-5. 换算到 body 原点输出 `x/y/yaw`，最后按 `diff_x/diff_y/diff_z` 和臂长 `l` 修正。
+2. `H > 0` 时用 `H / focal_px` 做实测尺度一致性校验；`H <= 0`（例如电控发 `pose 0 0` 且 `diff_z=0`）仍会读相机检测圆靶，用 `target.search_radius` 过滤候选并按实测半径解算，跳过高度预测半径和尺度一致性校验；
+3. 找共线且相邻间距符合 `spacing_mm` 的三个圆；找不到回 `ST_UNSOLVABLE`；
+4. 用实测半径算尺度和 yaw；
+5. 三圆共线有 180° 歧义，取 `|yaw|` 较小的候选；
+6. 换算到 body 原点输出 `x/y/yaw`，最后按 `diff_x/diff_y/diff_z` 和臂长 `l` 修正。
 
-失败时 x、y、yaw 填 0；`focal_px` 缺失/非正或 `h=0` 也回 `ST_NOT_READY`。
+失败时 x、y、yaw 填 0；需要高度预测半径但 `focal_px` 缺失/非正时回 `ST_NOT_READY`；`h=0` 不再直接拒绝，只有圆靶检测/解算条件不成立时才回 `ST_NOT_READY`/`ST_UNSOLVABLE`。
 
 ## 网页调试（唯一看画面方式）
 
@@ -133,7 +134,6 @@ docs/              # protocol.md、debug-stream.md、deploy-jetson.md
 ## 已知限制
 
 - `circle.focal_px` 必须现场标定；缺失或非法时任务 3 一律回 `ST_NOT_READY`（不会静默用固定尺度），任务 2 不受影响。
-- 任务 3 请求必须带非零相机高度 `h`。
 - 任务 2 的 motion 门限按 5 帧/秒录像量，真机必须重标；停稳时 HSV 边缘仍有小幅抖动，`motion_off` 太低可能推迟或漏判停止。
 - 颜色表按现有素材标定，换光照/相机要重调；黑色物料没有实测素材。
 - 任务 3 的半径/间距过滤与 yaw 尚未在真实靶纸上复测；`focal_px` 偏差会直接造成位置比例误差。

@@ -59,7 +59,7 @@ circle:
   scale_tol: 0.15
   diff_x: 0.0
   diff_y: -100.0
-  diff_z: 380.0
+  diff_z: 376.9
 
 # 转盘三个区域（任务码 2，像素域）
 turntable:

@@ -269,19 +269,17 @@ class PoseTask:
                   "diff_z": diff[2], "cam_h_mm": cam_h,
                   "seq": msg.seq}
 
-        if cam_h <= 0.0:
-            log_event(self._logger, "POSE_NO_HEIGHT", **inputs,
-                      threshold=thresholds, status=ST_NOT_READY)
-            return (_no_pose("h 填 0，算不出预测半径"),
-                    ("POSE_NO_HEIGHT", msg.seq, now))
-
+        height_known = cam_h > 0.0
         focal_px = self._perceive.focal_px
-        if not isinstance(focal_px, (int, float)) or float(focal_px) <= 0.0:
+        focal_ok = (isinstance(focal_px, (int, float))
+                    and float(focal_px) > 0.0)
+        if height_known and not focal_ok:
             log_event(self._logger, "POSE_NO_FOCAL", **inputs,
                       focal_px=focal_px, threshold=thresholds,
                       status=ST_NOT_READY)
             return (_no_pose("配置里没有 focal_px，认不出那三个圆"),
                     ("POSE_NO_FOCAL", msg.seq, now))
+        focal_for_solver = float(focal_px) if focal_ok else 0.0
 
         solver = getattr(self._perceive, "pose_solve", None)
         if solver is None:
@@ -298,15 +296,17 @@ class PoseTask:
         pose = solve_circle_pose(
             targets, frame_size,
             r_mm=circle.r_mm, spacing_mm=circle.spacing_mm,
-            focal_px=float(focal_px), camera_height_mm=cam_h,
+            focal_px=focal_for_solver, camera_height_mm=cam_h,
             arm_l_mm=float(l_mm), diff=diff,
             radius_tol=circle.radius_tol,
             spacing_tol=circle.spacing_tol,
             collinear_tol_px=circle.collinear_tol_px,
-            scale_tol=circle.scale_tol)
+            scale_tol=circle.scale_tol,
+            fallback_radius_range=self._config.target.get("search_radius"))
         if solved is not None and self._publish is not None:
             self._publish(solved, now, pose=pose)
-        inputs["focal_px"] = float(focal_px)
+        inputs["focal_px"] = float(focal_px) if focal_ok else None
+        inputs["height_known"] = height_known
         target_rows = []
         for target, kept, why in pose.judged:
             center = getattr(target, "center", (0.0, 0.0))
@@ -321,6 +321,7 @@ class PoseTask:
         actual = {
             "status": pose.status,
             "why": pose.detail.get("why", ""),
+            "height_known": height_known,
             "x_mm": round(pose.x_mm, 2),
             "y_mm": round(pose.y_mm, 2),
             "yaw_deg": round(pose.yaw_deg, 3),
