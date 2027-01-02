@@ -30,8 +30,8 @@ target:
   open_iter: 1
   threshold_block: 25
   threshold_c: 10
-  min_dark: 0.70
-  min_drop: 0.30
+  min_dark: 0.65
+  min_drop: 0.25
   arc_min_area: 8.0
   arc_max_area: 2500.0
   arc_min_aspect: 1.6
@@ -40,9 +40,9 @@ target:
   seed_sep_px: 40.0
   profile_angle: 120
   profile_bands: [-1.5, 0.0, 1.5]
-  vote_blur: 9
-  peak_rel: 0.35
-  refine_step: 2.0
+  vote_blur: 21
+  peak_rel: 0.20
+  refine_step: 4.0
   refine_rounds: 5
   refine_top_k: 6
   profile_margin: 7
