@@ -115,6 +115,15 @@ python -m src.main
 python tools/replay_log.py logs/run_xxx.jsonl
 ```
 
+逐帧排查任务 3 检测/解算：
+
+```bash
+python tools/debug_pose_video.py "meta/circle location4.mp4"
+python tools/debug_pose_video.py video.mp4 --start 200 --step 5 --no-window --out debug_frames
+```
+
+窗口中 `Space` 暂停、`A/D` 步进、`S` 保存当前分步面板、`Q` 退出；参数读取 `config/default.yaml`。
+
 日志包含请求/响应原始帧、状态迁移、扫码/计划、逐帧转盘读数与 motion、位姿实测值与配置门限等；关键事件名可在 `src/core/workers.py` 与 `src/logsetup.py` 查看。
 
 ```
@@ -125,7 +134,7 @@ src/core/          # crc、protocol、taskplan、workers、telemetry、labels、
 src/config.py      # 类型化配置
 src/main.py        # 唯一入口：硬件装配、调试流、主循环、退出码
 frontend/          # 零构建网页调试界面，只依赖 docs/debug-stream.md
-tools/             # calibrate_measure.py、mock_controller.py、replay_log.py
+tools/             # calibrate_measure.py、mock_controller.py、replay_log.py、debug_pose_video.py
 docs/              # protocol.md、debug-stream.md、deploy-jetson.md
 ```
 
